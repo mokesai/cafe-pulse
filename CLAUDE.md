@@ -229,3 +229,20 @@ Additional docs in `doc/`:
 - `SQUARE_SETUP.md` - Square integration setup
 - `DATABASE_SETUP.md` - Supabase schema setup
 - `multi-tenant-saas-plan.md` - Multi-tenant SaaS architecture plan
+
+## Project Engineering & Multi-Tenant Rules
+
+### 1. Workflow & Linear Integration
+- Every feature or bug fix must correspond to a Linear issue (`FIN-*` for bookkeeping-agent, `OPS-*` for cafe-pulse).
+- Always include the Linear issue ID in branch names (e.g., `feat/FIN-12-reconcile-split-invoices`) and PR titles so Linear auto-updates issue status.
+- Before writing code, check the Linear issue description for a linked Google Drive PRD (`01_Product_and_PRDs`) and read it via the Google Drive connector.
+
+### 2. Mandatory Multi-Tenant Isolation
+- **Strict Tenant Boundaries:** Every database query, background job, vector search, cache key, and MCP tool call MUST scope by `org_id` / `tenant_id` (and `store_location_id` for cafe-pulse).
+- **RBAC Enforcement:** Verify role permissions on every API route and server action before mutating data.
+- **Audit Logging:** Emit structured audit logs containing `tenant_id`, `actor_id`, and `action` for all state mutations and AI agent decisions.
+
+### 3. Definition of Done
+- All acceptance criteria from the Linear issue / Google Drive PRD are met.
+- Include unit or integration tests verifying that Tenant A cannot access or mutate Tenant B data.
+
