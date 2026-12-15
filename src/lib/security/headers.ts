@@ -1,3 +1,5 @@
+import { NextResponse } from 'next/server'
+
 /**
  * Security headers configuration
  * Protects against common web vulnerabilities
@@ -6,7 +8,7 @@
 /**
  * Add security headers to response
  */
-export function addSecurityHeaders(response: Response): Response {
+export function addSecurityHeaders(response: Response): NextResponse {
   const headers = new Headers(response.headers)
   
   // Prevent XSS attacks
@@ -41,7 +43,7 @@ export function addSecurityHeaders(response: Response): Response {
   // Permissions policy (formerly Feature Policy)
   headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
   
-  return new Response(response.body, {
+  return new NextResponse(response.body, {
     status: response.status,
     statusText: response.statusText,
     headers
