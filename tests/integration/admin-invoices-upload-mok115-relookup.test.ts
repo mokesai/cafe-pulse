@@ -85,6 +85,40 @@ async function createPOForUpload(tenant: TestTenant) {
   return { supplier, inventoryItem, po }
 }
 
+/**
+ * Insert a confirmed invoice linked to a PO. Uploading one and then updating its
+ * status races with the live pipeline on hosted databases: it claims any
+ * 'uploaded' row and can overwrite 'confirmed' with 'error'. It ignores rows
+ * inserted with any other status.
+ */
+async function createConfirmedInvoice(
+  tenant: TestTenant,
+  opts: { supplier_id: string; purchase_order_id: string; invoice_number: string; file_name: string },
+): Promise<string> {
+  const svc = getServiceClient()
+  const { data, error } = await svc
+    .from('invoices')
+    .insert({
+      tenant_id: tenant.id,
+      supplier_id: opts.supplier_id,
+      invoice_number: opts.invoice_number,
+      invoice_date: new Date().toISOString().slice(0, 10),
+      file_name: opts.file_name,
+      status: 'confirmed',
+    })
+    .select('id')
+    .single()
+  if (error || !data) throw new Error(`Failed to create confirmed invoice: ${error?.message}`)
+
+  const { error: linkError } = await svc.from('order_invoice_matches').insert({
+    tenant_id: tenant.id,
+    purchase_order_id: opts.purchase_order_id,
+    invoice_id: data.id,
+  })
+  if (linkError) throw new Error(`Failed to link confirmed invoice: ${linkError.message}`)
+  return data.id
+}
+
 describe('admin invoices/upload — MOK-115 PO-link re-upload detection', () => {
   let tenant: TestTenant | undefined
 
@@ -171,25 +205,13 @@ describe('admin invoices/upload — MOK-115 PO-link re-upload detection', () => 
     const { supplier, po } = await createPOForUpload(tenant)
     const sameFile = `same-${Date.now()}.pdf`
 
-    const req1 = buildAuthedRequest({
-      tenant,
-      method: 'POST',
-      url: '/api/admin/invoices/upload',
-      body: makePdfFormData({
-        supplier_id: supplier.id,
-        invoice_number: `${po.order_number}-1`,
-        purchase_order_id: po.id,
-        file_name: sameFile,
-      }),
+    const firstInvoiceId = await createConfirmedInvoice(tenant, {
+      supplier_id: supplier.id,
+      purchase_order_id: po.id,
+      invoice_number: `${po.order_number}-1`,
+      file_name: sameFile,
     })
-    const res1 = await uploadPOST(req1)
-    expect(res1.status).toBe(201)
-    const body1 = await res1.json()
-    const firstInvoiceId: string = body1.data.id
-
-    // Mark the prior invoice as confirmed.
     const svc = getServiceClient()
-    await svc.from('invoices').update({ status: 'confirmed' }).eq('id', firstInvoiceId)
 
     // Re-upload with the SAME filename → 409.
     const req2 = buildAuthedRequest({
@@ -224,24 +246,13 @@ describe('admin invoices/upload — MOK-115 PO-link re-upload detection', () => 
     if (!tenant) throw new Error('test setup failed')
     const { supplier, po } = await createPOForUpload(tenant)
 
-    // First upload + mark confirmed.
-    const req1 = buildAuthedRequest({
-      tenant,
-      method: 'POST',
-      url: '/api/admin/invoices/upload',
-      body: makePdfFormData({
-        supplier_id: supplier.id,
-        invoice_number: `${po.order_number}-1`,
-        purchase_order_id: po.id,
-        file_name: `odeko-delivery-${Date.now()}.pdf`,
-      }),
+    const firstInvoiceId = await createConfirmedInvoice(tenant, {
+      supplier_id: supplier.id,
+      purchase_order_id: po.id,
+      invoice_number: `${po.order_number}-1`,
+      file_name: `odeko-delivery-${Date.now()}.pdf`,
     })
-    const res1 = await uploadPOST(req1)
-    expect(res1.status).toBe(201)
-    const firstInvoiceId: string = (await res1.json()).data.id
-
     const svc = getServiceClient()
-    await svc.from('invoices').update({ status: 'confirmed' }).eq('id', firstInvoiceId)
 
     // Second upload — DIFFERENT filename → sibling, allowed.
     const req2 = buildAuthedRequest({
