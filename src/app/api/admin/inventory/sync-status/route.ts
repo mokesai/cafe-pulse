@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { isAdminAuthSuccess, requireAdminAuth } from '@/lib/admin/middleware'
 import { InventorySyncService } from '@/lib/services/inventory-sync'
 
 interface SyncStatusRequest {
@@ -7,6 +8,11 @@ interface SyncStatusRequest {
 
 export async function POST(request: NextRequest) {
   try {
+    const authResult = await requireAdminAuth(request)
+    if (!isAdminAuthSuccess(authResult)) {
+      return authResult
+    }
+
     const body: SyncStatusRequest = await request.json()
 
     if (!body.adminEmail) {

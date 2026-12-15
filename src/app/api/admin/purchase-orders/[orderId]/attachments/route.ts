@@ -50,7 +50,7 @@ export async function GET(
 ) {
   try {
     const authResult = await requireAdminAuth(request)
-    if (authResult instanceof NextResponse) {
+    if (!isAdminAuthSuccess(authResult)) {
       return authResult
     }
 

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requireAdminAuth } from '@/lib/admin/middleware'
+import { isAdminAuthSuccess, requireAdminAuth } from '@/lib/admin/middleware'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getCurrentTenantId } from '@/lib/tenant/context'
 import { findItemMatches, type InventoryItem as MatchingInventoryItem, type InvoiceItem as MatchingInvoiceItem, type ItemMatch } from '@/lib/matching/item-matcher'
@@ -77,7 +77,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   try {
     // Verify admin authentication
     const authResult = await requireAdminAuth(request)
-    if (authResult instanceof NextResponse) {
+    if (!isAdminAuthSuccess(authResult)) {
       return authResult
     }
 
@@ -268,7 +268,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
   try {
     // Verify admin authentication
     const authResult = await requireAdminAuth(request)
-    if (authResult instanceof NextResponse) {
+    if (!isAdminAuthSuccess(authResult)) {
       return authResult
     }
 
