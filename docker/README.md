@@ -64,3 +64,4 @@ These are optional. Copy `docker/env.example` to `docker/.env` and fill in what 
 - Supabase Studio and the email inbox are off to save memory. To run every Supabase service: `docker/dev.sh down`, then `SUPABASE_EXCLUDE="" docker/dev.sh up`.
 - Seed data is in `supabase/seed.sql`. It refuses to run on a hosted project.
 - The `invoice-pipeline` edge function does not run here yet (MOK-236).
+- If the web container exits with "Couldn't find any `pages` or `app` directory", Docker cannot see this folder. Add it in Docker Desktop > Settings > Resources > File sharing.
