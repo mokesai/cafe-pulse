@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requireAdminAuth } from '@/lib/admin/middleware'
+import { isAdminAuthSuccess, requireAdminAuth } from '@/lib/admin/middleware'
 import { createServiceClient } from '@/lib/supabase/server'
 import { fetchPurchaseOrderForIssuance } from '@/lib/purchase-orders/load'
 import { generatePurchaseOrderPdf } from '@/lib/purchase-orders/pdf'
@@ -13,7 +13,7 @@ export async function GET(
 ) {
   try {
     const authResult = await requireAdminAuth(request)
-    if (authResult instanceof NextResponse) {
+    if (!isAdminAuthSuccess(authResult)) {
       return authResult
     }
 

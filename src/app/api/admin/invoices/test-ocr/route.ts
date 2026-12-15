@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
+import { isAdminAuthSuccess, requireAdminAuth } from '@/lib/admin/middleware'
 
 interface OcrLoggerMessage {
   status: string
@@ -12,8 +13,13 @@ interface RecognizeResult {
   }
 }
 
-export async function POST() {
+export async function POST(request: NextRequest) {
   try {
+    const authResult = await requireAdminAuth(request)
+    if (!isAdminAuthSuccess(authResult)) {
+      return authResult
+    }
+
     console.log('🧪 Testing OCR functionality...')
     
     // Create a simple test image buffer (1x1 pixel white PNG)

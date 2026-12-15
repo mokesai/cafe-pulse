@@ -1,5 +1,6 @@
-import { NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { NextRequest, NextResponse } from 'next/server'
+import { isAdminAuthSuccess, requireAdminAuth } from '@/lib/admin/middleware'
+import { createServiceClient } from '@/lib/supabase/server'
 import { SupplierMetric, SupplierMetricSummary } from '@/types/purchase-order-metrics'
 
 interface MetricRow {
@@ -22,17 +23,6 @@ interface MetricRow {
   variance_match_count?: number | null
 }
 
-function getSupabaseClient() {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-  const supabaseServiceKey = process.env.SUPABASE_SECRET_KEY
-
-  if (!supabaseUrl || !supabaseServiceKey) {
-    throw new Error('Supabase credentials are not configured')
-  }
-
-  return createClient(supabaseUrl, supabaseServiceKey)
-}
-
 const DEFAULT_MONTH_WINDOW = 6
 
 const toNumber = (value: unknown): number => {
@@ -47,8 +37,13 @@ const toNullableNumber = (value: unknown): number | null => {
   return Number.isFinite(numeric) ? numeric : null
 }
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   try {
+    const authResult = await requireAdminAuth(request)
+    if (!isAdminAuthSuccess(authResult)) {
+      return authResult
+    }
+
     const { searchParams } = new URL(request.url)
     const startParam = searchParams.get('start')
     const endParam = searchParams.get('end')
@@ -60,12 +55,26 @@ export async function GET(request: Request) {
       ? new Date(startParam)
       : new Date(new Date().setMonth(endDate.getMonth() - DEFAULT_MONTH_WINDOW + 1))
 
-    const supabase = getSupabaseClient()
+    const supabase = createServiceClient()
+
+    // The metrics RPC is not tenant-aware, so only ever pass it this tenant's suppliers.
+    let supplierQuery = supabase
+      .from('suppliers')
+      .select('id')
+      .eq('tenant_id', authResult.tenantId)
+    if (supplierParams.length > 0) {
+      supplierQuery = supplierQuery.in('id', supplierParams)
+    }
+    const { data: suppliers, error: supplierError } = await supplierQuery
+    if (supplierError) {
+      console.error('Failed to load suppliers for metrics:', supplierError)
+      return NextResponse.json({ success: false, error: supplierError.message }, { status: 500 })
+    }
 
     const { data, error } = await supabase.rpc('rpc_po_supplier_metrics', {
       p_start_date: startDate.toISOString(),
       p_end_date: endDate.toISOString(),
-      p_supplier_ids: supplierParams.length > 0 ? supplierParams : null
+      p_supplier_ids: (suppliers ?? []).map((supplier) => supplier.id)
     })
 
     if (error) {

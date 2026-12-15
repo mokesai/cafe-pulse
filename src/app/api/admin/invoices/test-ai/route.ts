@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requireAdminAuth } from '@/lib/admin/middleware'
+import { isAdminAuthSuccess, requireAdminAuth } from '@/lib/admin/middleware'
 import { testAIService } from '@/lib/ai/openai-service'
 import { testDocumentProcessor } from '@/lib/document/pdf-processor'
 
@@ -19,7 +19,7 @@ export async function POST(request: NextRequest) {
   try {
     // Verify admin authentication
     const authResult = await requireAdminAuth(request)
-    if (authResult instanceof NextResponse) {
+    if (!isAdminAuthSuccess(authResult)) {
       return authResult
     }
 
