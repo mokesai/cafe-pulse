@@ -438,9 +438,10 @@ export async function fetchExtractedText(
     )
   }
 
-  const serviceRoleKey = Deno.env.get('SERVICE_ROLE_KEY')
-  if (!serviceRoleKey) {
-    throw new Error('[vision-service] SERVICE_ROLE_KEY not set in Edge Function secrets')
+  // Must match PIPELINE_SERVICE_KEY in the Next.js deployment.
+  const pipelineServiceKey = Deno.env.get('PIPELINE_SERVICE_KEY')
+  if (!pipelineServiceKey) {
+    throw new Error('[vision-service] PIPELINE_SERVICE_KEY not set in Edge Function secrets')
   }
 
   const url = `${nextjsBaseUrl}/api/admin/invoices/${invoiceId}/extract-text`
@@ -451,8 +452,7 @@ export async function fetchExtractedText(
     method: 'GET',
     headers: {
       'Content-Type': 'application/json',
-      // Pass service role key as internal auth header
-      'X-Pipeline-Service-Key': serviceRoleKey ?? '',
+      'X-Pipeline-Service-Key': pipelineServiceKey,
       'X-Tenant-Id': tenantId,
     },
   })

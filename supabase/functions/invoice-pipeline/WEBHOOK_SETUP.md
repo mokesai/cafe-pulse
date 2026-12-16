@@ -31,6 +31,7 @@ Before configuring the webhook, ensure:
    | `SERVICE_ROLE_KEY` | Service role key (bypasses RLS) |
    | `OPENROUTER_API_KEY` | OpenRouter API key for GPT-4o Vision calls |
    | `NEXTJS_BASE_URL` | Base URL of your Next.js/Vercel deployment (e.g. `https://app.yourdomain.com`) |
+   | `PIPELINE_SERVICE_KEY` | Random secret the function sends to the Next.js app. Set the same value in Vercel |
    | `PIPELINE_WEBHOOK_SECRET` | (Optional) Shared secret for webhook authentication |
 
 ---
@@ -166,6 +167,7 @@ To set secrets for the Edge Function:
 # Using Supabase CLI:
 supabase secrets set OPENROUTER_API_KEY=<your-key> --project-ref <your-project-ref>
 supabase secrets set NEXTJS_BASE_URL=https://your-app.vercel.app --project-ref <your-project-ref>
+supabase secrets set PIPELINE_SERVICE_KEY=<random-secret> --project-ref <your-project-ref>
 supabase secrets set PIPELINE_WEBHOOK_SECRET=<random-secret> --project-ref <your-project-ref>
 ```
 
@@ -178,6 +180,7 @@ Or set them in: **Dashboard → Edge Functions → invoice-pipeline → Secrets*
 - [ ] Edge Function deployed: `supabase functions deploy invoice-pipeline`
 - [ ] `OPENROUTER_API_KEY` secret set
 - [ ] `NEXTJS_BASE_URL` secret set (points to Vercel deployment)
+- [ ] `PIPELINE_SERVICE_KEY` set to the same value here and in Vercel
 - [ ] `PIPELINE_WEBHOOK_SECRET` set (optional but recommended)
 - [ ] Database webhook created for `public.invoices` INSERT events
 - [ ] Webhook URL verified with correct project reference ID
