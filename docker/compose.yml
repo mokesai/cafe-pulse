@@ -10,8 +10,8 @@ services:
     init: true
     ports:
       - "127.0.0.1:3000:3000"
-    extra_hosts:
-      - "host.docker.internal:host-gateway" # needed on Linux
+    networks:
+      - supabase
     env_file:
       - path: .env # optional; see env.example
         required: false
@@ -20,6 +20,7 @@ services:
       NEXT_PUBLIC_SUPABASE_URL: ${SUPABASE_API_URL:?Start with docker/dev.sh up}
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:?Start with docker/dev.sh up}
       SUPABASE_SECRET_KEY: ${SUPABASE_SERVICE_KEY:?Start with docker/dev.sh up}
+      SUPABASE_GATEWAY: supabase_kong_${SUPABASE_PROJECT:?Start with docker/dev.sh up}:8000 # see entrypoint.sh
       NEXT_PUBLIC_SITE_URL: http://localhost:3000
       NEXT_PUBLIC_APP_URL: http://localhost:3000
     volumes:
@@ -41,3 +42,8 @@ services:
 
 volumes:
   next-cache:
+
+networks:
+  supabase: # created by the Supabase CLI
+    external: true
+    name: supabase_network_${SUPABASE_PROJECT:?Start with docker/dev.sh up}

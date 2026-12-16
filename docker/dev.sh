@@ -13,7 +13,7 @@ Usage: docker/dev.sh <command>
 
   up             Start the database and web app (builds the image if needed)
   down           Stop both; database data is kept
-  reset          Rebuild the local database from migrations and seed data
+  reset          Delete local data and rebuild it from migrations and seed data
   logs           Follow the web app logs
   status         Show what is running
   test [args]    Run the integration tests against the local database
@@ -21,12 +21,21 @@ Usage: docker/dev.sh <command>
 USAGE
 }
 
-supabase() {
-  if [ ! -x node_modules/.bin/supabase ]; then
-    echo "Supabase CLI not found. Run: npm ci --legacy-peer-deps" >&2
-    exit 1
+# Always the CLI version in package-lock.json, however node_modules was installed.
+# Other versions ship other Postgres builds, which may not open an existing database.
+SUPABASE_VERSION="$(node -p "require('./package-lock.json').packages['node_modules/supabase'].version")"
+supabase() { npx --yes "supabase@$SUPABASE_VERSION" "$@"; }
+
+# The CLI names its containers and network after this.
+SUPABASE_PROJECT="$(sed -n 's/^project_id = "\(.*\)"$/\1/p' supabase/config.toml)"
+export SUPABASE_PROJECT
+
+start_supabase() {
+  if [ -n "$SUPABASE_EXCLUDE" ]; then
+    supabase start --exclude "$SUPABASE_EXCLUDE" >/dev/null
+  else
+    supabase start >/dev/null
   fi
-  node_modules/.bin/supabase "$@"
 }
 
 # Read the local stack's URL and keys so none are stored in the repo.
@@ -55,7 +64,7 @@ warn_low_memory() {
   bytes="$(docker info --format '{{.MemTotal}}')"
   if [ "$bytes" -lt 4000000000 ]; then
     echo "Warning: Docker has $((bytes / 1024 / 1024)) MB of memory. With less than 4 GB the web app" >&2
-    echo "may be killed while compiling pages. Raise it in Docker Desktop > Settings > Resources." >&2
+    echo "may be killed while compiling pages. See \"Docker memory\" in docker/README.md." >&2
   fi
 }
 
@@ -65,11 +74,7 @@ cmd="${1:-}"
 case "$cmd" in
   up)
     warn_low_memory
-    if [ -n "$SUPABASE_EXCLUDE" ]; then
-      supabase start --exclude "$SUPABASE_EXCLUDE" >/dev/null
-    else
-      supabase start >/dev/null
-    fi
+    start_supabase
     load_supabase_env
     compose up --build --detach --wait
     echo
@@ -82,7 +87,16 @@ case "$cmd" in
     supabase stop
     ;;
   reset)
-    supabase db reset --local
+    # Recreates the database volume, so this also fixes a database that will not start.
+    # The web container uses Supabase's network, so it has to be down meanwhile.
+    was_running="$(compose_no_keys ps --quiet web)"
+    compose_no_keys down
+    supabase stop --no-backup
+    start_supabase
+    if [ -n "$was_running" ]; then
+      load_supabase_env
+      compose up --detach --wait
+    fi
     ;;
   logs) compose_no_keys logs --follow web ;;
   status)
