@@ -1,0 +1,49 @@
+# Web app for local development. The database is run by the Supabase CLI.
+# Start both with docker/dev.sh, which supplies the SUPABASE_* values below.
+name: cafe-pulse
+
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    init: true
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      - supabase
+    env_file:
+      - path: .env # optional; see env.example
+        required: false
+    environment:
+      # Always the local stack. These override anything in docker/.env.
+      NEXT_PUBLIC_SUPABASE_URL: ${SUPABASE_API_URL:?Start with docker/dev.sh up}
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:?Start with docker/dev.sh up}
+      SUPABASE_SECRET_KEY: ${SUPABASE_SERVICE_KEY:?Start with docker/dev.sh up}
+      SUPABASE_GATEWAY: supabase_kong_${SUPABASE_PROJECT:?Start with docker/dev.sh up}:8000 # see entrypoint.sh
+      NEXT_PUBLIC_SITE_URL: http://localhost:3000
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+    volumes:
+      # Only source folders are mounted. node_modules stays in the image, so
+      # Linux and macOS binaries never mix, and .env.local is never visible.
+      - ../src:/app/src
+      - ../public:/app/public
+      - ../scripts:/app/scripts
+      - ../tests:/app/tests
+      - ../__tests__:/app/__tests__
+      - ../supabase/functions:/app/supabase/functions
+      - next-cache:/app/.next
+    healthcheck:
+      # Only checks that the server is listening; requesting a page would compile it.
+      test: ["CMD", "node", "-e", "require('net').connect(3000,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  next-cache:
+
+networks:
+  supabase: # created by the Supabase CLI
+    external: true
+    name: supabase_network_${SUPABASE_PROJECT:?Start with docker/dev.sh up}
