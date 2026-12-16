@@ -69,6 +69,8 @@ These are optional. Copy `docker/env.example` to `docker/.env` and fill in what 
 - Changes under `src/`, `public/`, `scripts/` and `tests/` apply immediately. After changing dependencies or root config files, run `docker/dev.sh up` again to rebuild.
 - Supabase Studio and the email inbox are off to save memory. To run every Supabase service: `docker/dev.sh down`, then `SUPABASE_EXCLUDE="" docker/dev.sh up`.
 - Use `docker/dev.sh` rather than `npx supabase start`. Another CLI version can fail with "collation version mismatch". If the database will not start, run `docker/dev.sh reset`.
+- Right after a start, the first sign-in may return you to the login page, because the dev server reloads the browser while compiling. Sign in again.
+- If a page fails with "Cannot read properties of undefined (reading 'call')", the browser has an outdated script cached. Clear the site data for that address.
 - Seed data is in `supabase/seed.sql`. It refuses to run on a hosted project.
 - The `invoice-pipeline` edge function does not run here yet (MOK-236).
 - If the web container exits with "Couldn't find any `pages` or `app` directory", Docker cannot see this folder. Colima shares only your home folder by default, so keep the repo there or add the folder under `mounts` in `colima.yaml`. In Docker Desktop, add it in Settings > Resources > File sharing.

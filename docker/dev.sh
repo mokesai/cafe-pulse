@@ -30,6 +30,14 @@ supabase() { npx --yes "supabase@$SUPABASE_VERSION" "$@"; }
 SUPABASE_PROJECT="$(sed -n 's/^project_id = "\(.*\)"$/\1/p' supabase/config.toml)"
 export SUPABASE_PROJECT
 
+# Next.js compiles a page on first visit, and the first dashboard compile reloads
+# the browser, which can cancel the redirect after the first sign-in.
+warm_up() {
+  for page in /admin/login /admin/dashboard; do
+    curl --silent --output /dev/null --max-time 60 "http://littlecafe.localhost:3000$page" || true
+  done
+}
+
 start_supabase() {
   if [ -n "$SUPABASE_EXCLUDE" ]; then
     supabase start --exclude "$SUPABASE_EXCLUDE" >/dev/null
@@ -77,6 +85,7 @@ case "$cmd" in
     start_supabase
     load_supabase_env
     compose up --build --detach --wait
+    warm_up
     echo
     echo "Web app:  http://localhost:3000  (tenants: http://littlecafe.localhost:3000, http://bigcafe.localhost:3000)"
     echo "Supabase: $SUPABASE_API_URL"
@@ -96,6 +105,7 @@ case "$cmd" in
     if [ -n "$was_running" ]; then
       load_supabase_env
       compose up --detach --wait
+      warm_up
     fi
     ;;
   logs) compose_no_keys logs --follow web ;;
