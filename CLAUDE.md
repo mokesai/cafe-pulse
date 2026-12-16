@@ -159,7 +159,12 @@ KDS has a theme system with three themes: `warm`, `dark`, `wps`
 ### Important Warnings
 
 #### Two Supabase Projects
-The dev server connects to `ofppjltowsdvojixeflr` unless performing testing and dev in production, `etihvnzzmtxsnbifftfh` (cafe-web-app-prod). Always check `.env.local` before running any database operations.
+- **Dev and staging:** `cafe-pulse-dev` (`ettmabcwfhidcpapphgm`)
+- **Production:** `cafe-pulse-prod` (`tjxarjzohmwqiqdruczv`)
+
+Always check which project `.env.local` points to before running any database operations.
+
+Older docs and scripts mention `ofppjltowsdvojixeflr` and `etihvnzzmtxsnbifftfh`. Those belonged to cafe-web and were deleted in December 2026. Don't use them.
 
 #### Stale Data in Dev
 `revalidate = 300` causes stale data in dev mode. KDS pages use `dynamic = 'force-dynamic'` to avoid this.
