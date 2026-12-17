@@ -36,7 +36,6 @@ const EXCEPTIONS: Record<string, string> = {
   'GET square/menu-sync': 'static API documentation',
   'GET check-role': 'does its own user lookup',
   'POST check-role': 'does its own user lookup',
-  'GET invoices/[id]/get-file-base64': 'called by the pipeline, not by a signed-in admin',
 }
 
 const routes = readdirSync(ADMIN_API, { recursive: true, encoding: 'utf8' })

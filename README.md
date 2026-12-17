@@ -82,6 +82,8 @@ A multi-tenant SaaS cafe management platform built with Next.js 15, featuring Sq
 
 ## 🚀 Getting Started
 
+> **Prefer containers?** [`docker/README.md`](docker/README.md) starts the web app and a local, seeded database with one command. No hosted Supabase project is needed.
+
 ### 1. Installation
 
 ```bash

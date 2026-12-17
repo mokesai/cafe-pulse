@@ -159,7 +159,12 @@ KDS has a theme system with three themes: `warm`, `dark`, `wps`
 ### Important Warnings
 
 #### Two Supabase Projects
-The dev server connects to `ofppjltowsdvojixeflr` unless performing testing and dev in production, `etihvnzzmtxsnbifftfh` (cafe-web-app-prod). Always check `.env.local` before running any database operations.
+- **Dev and staging:** `cafe-pulse-dev` (`ettmabcwfhidcpapphgm`)
+- **Production:** `cafe-pulse-prod` (`tjxarjzohmwqiqdruczv`)
+
+Always check which project `.env.local` points to before running any database operations.
+
+Older docs and scripts mention `ofppjltowsdvojixeflr` and `etihvnzzmtxsnbifftfh`. Those belonged to cafe-web and were deleted in December 2026. Don't use them.
 
 #### Stale Data in Dev
 `revalidate = 300` causes stale data in dev mode. KDS pages use `dynamic = 'force-dynamic'` to avoid this.
@@ -214,6 +219,7 @@ Required `.env.local` variables:
 - `SQUARE_SECRET` — Square OAuth application secret (required for `/api/platform/square-oauth/callback`)
 - `OPENAI_API_KEY` — AI invoice parsing
 - `RESEND_API_KEY` — Email service
+- `PIPELINE_SERVICE_KEY` — Shared with the `invoice-pipeline` edge function; must match its secret of the same name
 - `KDS_MENU_CSV_URL` / `KDS_CATEGORIES_CSV_URL` — KDS Google Sheets data sources
 
 ### Key Patterns

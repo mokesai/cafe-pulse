@@ -11,7 +11,7 @@
  * Authentication:
  * - Supports both admin session auth (for UI debugging)
  * - AND internal pipeline service key (X-Pipeline-Service-Key header)
- *   for calls from the Supabase Edge Function
+ *   for calls from the Supabase Edge Function, checked against PIPELINE_SERVICE_KEY
  *
  * Note on Walmart Business PDFs:
  * Encrypted/image-only PDFs will return low confidence here.
@@ -23,6 +23,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
+import { isValidPipelineKey } from '@/lib/security/pipeline-key'
 import { createServiceClient } from '@/lib/supabase/server'
 import { processInvoiceFile, validateInvoiceText } from '@/lib/document/pdf-processor'
 
@@ -53,20 +54,14 @@ export async function GET(
   const pipelineServiceKey = request.headers.get('X-Pipeline-Service-Key')
   const pipelineTenantId = request.headers.get('X-Tenant-Id')
 
-  if (pipelineServiceKey && pipelineTenantId) {
-    // Internal pipeline call from Edge Function
-    // Edge Function runs in Supabase's private environment, so we trust it if it has the service key
-    // (which should be SUPABASE_SECRET_KEY or SERVICE_ROLE_KEY from Supabase secrets)
-    // For now, we accept any non-empty service key + tenant ID as valid pipeline auth
-    if (pipelineServiceKey.length > 10) {
-      // Simple heuristic: valid service keys are longer than 10 chars
-      tenantId = pipelineTenantId
-    } else {
+  if (pipelineServiceKey !== null) {
+    if (!isValidPipelineKey(pipelineServiceKey)) {
       return NextResponse.json(
-        { success: false, error: 'Invalid service key format' },
+        { success: false, error: 'Unauthorized' },
         { status: 401 }
       )
     }
+    tenantId = pipelineTenantId
   } else {
     // Regular admin session auth
     const authResult = await requireAdminAuth(request)
