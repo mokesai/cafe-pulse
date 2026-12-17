@@ -402,9 +402,11 @@ export async function processInvoiceFile(fileUrl: string, fileType: string, file
 
     if (filePath) {
       try {
-        const { createClient } = await import('@/lib/supabase/server')
-        const supabase = await createClient()
-        
+        // Pipeline requests have no signed-in user, so this needs the service client.
+        // Callers must first check that the invoice belongs to the tenant.
+        const { createServiceClient } = await import('@/lib/supabase/server')
+        const supabase = createServiceClient()
+
         console.log('📥 Downloading file via Supabase client:', filePath)
         const { data, error } = await supabase.storage
           .from('invoices')
