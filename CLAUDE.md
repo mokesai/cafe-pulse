@@ -220,6 +220,7 @@ Required `.env.local` variables:
 - `OPENAI_API_KEY` — AI invoice parsing
 - `RESEND_API_KEY` — Email service
 - `PIPELINE_SERVICE_KEY` — Shared with the `invoice-pipeline` edge function; must match its secret of the same name
+- `SQUARE_WEBHOOK_WORKER_SECRET` — Protects the Square webhook worker route; must match the `square_webhook_worker_secret` Vault secret (see `doc/INVENTORY_MANAGEMENT.md`)
 - `KDS_MENU_CSV_URL` / `KDS_CATEGORIES_CSV_URL` — KDS Google Sheets data sources
 
 ### Key Patterns
