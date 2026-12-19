@@ -410,9 +410,11 @@ SQUARE_WEBHOOK_SIGNATURE_KEY=your_webhook_signature_key
 NEXT_PUBLIC_SITE_URL=https://your-domain.com
 ```
 
-**3. Webhook Endpoints:**
-- **Catalog**: `POST /api/webhooks/square/catalog`
-- **Inventory**: `POST /api/webhooks/square/inventory`
+**3. Webhook Endpoint (MOK-104):**
+
+Create **one** Square subscription per tenant, with both `catalog.version.updated` and `inventory.count.updated`, pointing at `POST /api/webhooks/square`. Square gives each subscription its own signature key, so one subscription means one key for the tenant.
+
+The older per-event endpoints, `/api/webhooks/square/catalog` and `/api/webhooks/square/inventory`, still work for existing subscriptions but need the same key, so a tenant can't keep two subscriptions.
 
 **4. Background processing (MOK-106):**
 

@@ -41,11 +41,10 @@ function showUsage() {
   console.log('  --tenant-id=UUID     Target a specific tenant by UUID')
   console.log('  --tenant-slug=SLUG   Target a specific tenant by slug (resolved to UUID)')
   console.log('\nWebhook Endpoints:')
-  console.log(`  Catalog:   ${siteUrl}/api/webhooks/square/catalog`)
-  console.log(`  Inventory: ${siteUrl}/api/webhooks/square/inventory`)
+  console.log(`  Combined (catalog + inventory): ${siteUrl}/api/webhooks/square`)
   console.log('\nRequired Setup:')
   console.log('  1. ✅ Configure webhook endpoints in Square Developer Console')
-  console.log('  2. ✅ Set SQUARE_WEBHOOK_SIGNATURE_KEY in environment')
+  console.log("  2. ✅ Store the subscription's signature key for the tenant (one key per tenant)")
   console.log('  3. ✅ Test webhook endpoints are publicly accessible')
   console.log('\nExamples:')
   console.log('  node scripts/setup-square-webhooks.js --list-existing')
@@ -268,14 +267,10 @@ async function testWebhookEndpoint(url) {
 async function setupWebhooks(accessToken, environment) {
   console.log('🔗 Setting up Square webhook subscriptions...')
 
-  // Test webhook endpoints
-  const catalogUrl = `${siteUrl}/api/webhooks/square/catalog`
-  const inventoryUrl = `${siteUrl}/api/webhooks/square/inventory`
+  // MOK-104: one subscription for both events, so the tenant has one signature key.
+  const webhookUrl = `${siteUrl}/api/webhooks/square`
 
-  const catalogOk = await testWebhookEndpoint(catalogUrl)
-  const inventoryOk = await testWebhookEndpoint(inventoryUrl)
-
-  if (!catalogOk || !inventoryOk) {
+  if (!(await testWebhookEndpoint(webhookUrl))) {
     console.error('⚠️  Some webhook endpoints are not accessible')
     console.error('💡 Make sure your application is deployed and publicly accessible')
     return
@@ -283,25 +278,14 @@ async function setupWebhooks(accessToken, environment) {
 
   const results = []
 
-  // Create catalog webhook
-  const catalogWebhook = await createWebhookSubscription(
-    catalogUrl,
-    ['catalog.version.updated'],
-    'Catalog',
+  const webhook = await createWebhookSubscription(
+    webhookUrl,
+    ['catalog.version.updated', 'inventory.count.updated'],
+    'Catalog and inventory',
     accessToken,
     environment
   )
-  results.push({ name: 'Catalog', webhook: catalogWebhook, success: !!catalogWebhook })
-
-  // Create inventory webhook
-  const inventoryWebhook = await createWebhookSubscription(
-    inventoryUrl,
-    ['inventory.count.updated'],
-    'Inventory',
-    accessToken,
-    environment
-  )
-  results.push({ name: 'Inventory', webhook: inventoryWebhook, success: !!inventoryWebhook })
+  results.push({ name: 'Catalog and inventory', webhook, success: !!webhook })
 
   return results
 }
@@ -324,10 +308,10 @@ function displaySetupSummary(results) {
 
   if (successful > 0) {
     console.log('\n🔐 Next Steps:')
-    console.log('   1. Set SQUARE_WEBHOOK_SIGNATURE_KEY in your environment variables')
+    console.log("   1. Store this subscription's signature key for the tenant")
     console.log('   2. Test webhooks by making changes in Square Dashboard')
     console.log('   3. Monitor webhook logs in your application')
-    console.log('   4. Check /api/webhooks/square/catalog and /inventory for status')
+    console.log('   4. Check /api/webhooks/square for status')
   }
 
   console.log('\n📚 Webhook Documentation:')
