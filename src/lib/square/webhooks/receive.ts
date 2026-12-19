@@ -15,7 +15,7 @@ import { candidateNotificationUrls, isValidSquareSignature, SQUARE_SIGNATURE_HEA
  */
 export async function receiveSquareWebhook(
   request: Request,
-  opts: { path: string; eventType: SquareWebhookEventType },
+  opts: { path: string; eventTypes: SquareWebhookEventType[] },
 ): Promise<NextResponse> {
   const rawBody = await request.text()
 
@@ -59,7 +59,8 @@ export async function receiveSquareWebhook(
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
   }
 
-  if (event.type !== opts.eventType) {
+  const eventType = opts.eventTypes.find((t) => t === event.type)
+  if (!eventType) {
     return NextResponse.json({ success: true, message: `Ignored event type ${String(event.type)}` }, { status: 200 })
   }
   if (typeof event.event_id !== 'string' || !event.event_id) {
@@ -70,7 +71,7 @@ export async function receiveSquareWebhook(
   const { jobId, duplicate } = await enqueueSquareWebhookJob(createServiceClient(), {
     tenantId,
     eventId: event.event_id,
-    eventType: opts.eventType,
+    eventType,
     payload: event,
   })
 

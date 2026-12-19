@@ -27,6 +27,7 @@ vi.mock('@/lib/square/webhooks/inventory-sync', () => ({ processInventoryUpdates
 
 import { POST as catalogPOST } from '@/app/api/webhooks/square/catalog/route'
 import { POST as inventoryPOST } from '@/app/api/webhooks/square/inventory/route'
+import { POST as combinedPOST } from '@/app/api/webhooks/square/route'
 import { POST as workerPOST } from '@/app/api/internal/square-webhooks/process/route'
 import { processSquareWebhookJobs } from '@/lib/square/webhooks/queue'
 import { cleanupTenant, createTenantForTest, getServiceClient, type TestTenant } from './helpers/tenant'
@@ -35,6 +36,7 @@ const KEY = 'itest-square-signature-key'
 const BASE = 'https://itest.cafepulse.example'
 const CATALOG_PATH = '/api/webhooks/square/catalog'
 const INVENTORY_PATH = '/api/webhooks/square/inventory'
+const COMBINED_PATH = '/api/webhooks/square'
 const WORKER_SECRET = 'itest-worker-secret'
 
 let a: TestTenant
@@ -192,6 +194,42 @@ describe('Square webhook routes — MOK-106', () => {
     const res = await inventoryPOST(webhook(INVENTORY_PATH, inventoryEvent(a)))
     expect(res.status).toBe(200)
     expect((await jobsFor(a))[0]).toMatchObject({ event_type: 'inventory.count.updated', status: 'pending' })
+  })
+})
+
+describe('Combined Square webhook route — MOK-104', () => {
+  it('queues catalog and inventory events signed with the one subscription key', async () => {
+    const cat = catalogEvent(a)
+    const inv = inventoryEvent(a)
+    expect((await combinedPOST(webhook(COMBINED_PATH, cat))).status).toBe(200)
+    expect((await combinedPOST(webhook(COMBINED_PATH, inv))).status).toBe(200)
+    const jobs = await jobsFor(a)
+    expect(jobs.map((j) => [j.event_id, j.event_type])).toEqual([
+      [cat.event_id, 'catalog.version.updated'],
+      [inv.event_id, 'inventory.count.updated'],
+    ])
+    expect(await jobsFor(b)).toHaveLength(0)
+  })
+
+  it('rejects a signature made for another route URL', async () => {
+    const event = catalogEvent(a)
+    const body = JSON.stringify(event)
+    const sig = createHmac('sha256', KEY).update(BASE + CATALOG_PATH + body).digest('base64')
+    const res = await combinedPOST(
+      new NextRequest(new URL(COMBINED_PATH, 'http://localhost'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-square-hmacsha256-signature': sig },
+        body,
+      }),
+    )
+    expect(res.status).toBe(401)
+    expect(await jobsFor(a)).toHaveLength(0)
+  })
+
+  it('ignores other event types', async () => {
+    const res = await combinedPOST(webhook(COMBINED_PATH, { ...catalogEvent(a), type: 'payment.created' }))
+    expect(await res.json()).toMatchObject({ message: expect.stringContaining('Ignored') })
+    expect(await jobsFor(a)).toHaveLength(0)
   })
 })
 
