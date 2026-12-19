@@ -4,6 +4,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { getCurrentTenantId } from '@/lib/tenant/context'
 import { getTenantSquareConfig } from '@/lib/square/config'
 import type { SquareConfig } from '@/lib/square/types'
+import { linkInventoryToSquare } from '@/lib/square/inventory-links'
 
 interface EnrichmentRecord extends Record<string, unknown> {
   square_item_id: string
@@ -88,6 +89,10 @@ async function getInventoryStats(
   }
 }
 
+/**
+ * MOK-255: the Square step only links inventory rows to their Square item and
+ * variation. It no longer creates inventory rows from the Square catalog.
+ */
 async function runSquareSync(
   supabase: ReturnType<typeof createServiceClient>,
   tenantId: string,
@@ -95,58 +100,17 @@ async function runSquareSync(
   dryRun: boolean
 ) {
   try {
-    const SQUARE_VERSION = '2024-12-18'
-    const baseUrl = squareConfig.environment === 'production'
-      ? 'https://connect.squareup.com'
-      : 'https://connect.squareupsandbox.com'
-
-    const catalogResponse = await fetch(`${baseUrl}/v2/catalog/search`, {
-      method: 'POST',
-      headers: {
-        'Square-Version': SQUARE_VERSION,
-        'Authorization': `Bearer ${squareConfig.accessToken}`,
-        'Content-Type': 'application/json'
+    const result = await linkInventoryToSquare(supabase, tenantId, squareConfig, { dryRun })
+    return {
+      success: true,
+      summary: {
+        newItems: 0,
+        linked: result.linked,
+        itemOnly: result.itemOnly,
+        notFound: result.notFound.length,
+        dryRun,
       },
-      body: JSON.stringify({ object_types: ['ITEM', 'CATEGORY'], include_related_objects: true })
-    })
-
-    if (!catalogResponse.ok) {
-      throw new Error(`Square API error: ${catalogResponse.status}`)
     }
-
-    const catalogData = await catalogResponse.json()
-
-    // Get existing inventory to avoid duplicates (tenant-scoped)
-    const { data: existingItems } = await supabase
-      .from('inventory_items')
-      .select('square_item_id')
-      .eq('tenant_id', tenantId)
-    const existingIds = new Set((existingItems ?? []).map(i => i.square_item_id))
-
-    // Identify new items from catalog
-    const objects = catalogData.objects || []
-    const newItems = objects
-      .filter((obj: { type: string; id: string }) => obj.type === 'ITEM' && !existingIds.has(obj.id))
-      .map((obj: { id: string; item_data?: { name?: string } }) => ({
-        square_item_id: obj.id,
-        item_name: obj.item_data?.name || 'Unknown Item',
-        current_stock: 0,
-        minimum_threshold: 5,
-        reorder_point: 10,
-        unit_cost: 0,
-        unit_type: 'each' as const,
-        is_ingredient: true,
-        location: 'main',
-        notes: 'Synced from Square catalog via hybrid sync',
-        tenant_id: tenantId,
-      }))
-
-    if (!dryRun && newItems.length > 0) {
-      const { error } = await supabase.from('inventory_items').insert(newItems)
-      if (error) throw new Error(`Failed to insert items: ${error.message}`)
-    }
-
-    return { success: true, summary: { newItems: newItems.length, dryRun } }
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : 'Unknown error' }
   }
