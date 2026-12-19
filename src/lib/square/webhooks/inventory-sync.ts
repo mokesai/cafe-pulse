@@ -1,6 +1,7 @@
 /**
- * Inventory count sync run by the Square webhook worker (MOK-106). Moved
- * unchanged from src/app/api/webhooks/square/inventory/route.ts.
+ * Inventory count sync run by the Square webhook worker (MOK-106). Moved from
+ * src/app/api/webhooks/square/inventory/route.ts; since MOK-255 it matches
+ * rows by Square variation id (see getInventoryItemBySquareId).
  */
 import { createServiceClient } from '@/lib/supabase/server'
 
@@ -42,22 +43,49 @@ export interface InventoryUpdateResult {
 }
 
 
+/**
+ * Find the inventory row whose stock a Square count describes (MOK-255).
+ *
+ * Square counts are per variation and count individual units, so only the
+ * single row (pack_size = 1) matches. Its pack rows share the same ids and are
+ * never updated from Square. Rows not yet linked by the Square link step fall
+ * back to the legacy square_item_id. More than one single row for the same
+ * variation (e.g. one per supplier) is ambiguous, so nothing is updated.
+ */
 async function getInventoryItemBySquareId(catalogObjectId: string, tenantId: string) {
-  // Try to find by exact square_item_id first, scoped to the tenant
   const supabase = createServiceClient()
-  const { data: item, error } = await supabase
+  const columns = 'id, square_item_id, item_name, current_stock, minimum_threshold, reorder_point'
+
+  let { data, error } = await supabase
     .from('inventory_items')
-    .select('id, square_item_id, item_name, current_stock, minimum_threshold, reorder_point')
-    .eq('square_item_id', catalogObjectId)
+    .select(columns)
     .eq('tenant_id', tenantId)
-    .maybeSingle<InventoryItemRecord>()
+    .eq('square_variation_id', catalogObjectId)
+    .eq('pack_size', 1)
+    .limit(2)
+
+  if (!error && (data ?? []).length === 0) {
+    ;({ data, error } = await supabase
+      .from('inventory_items')
+      .select(columns)
+      .eq('tenant_id', tenantId)
+      .is('square_variation_id', null)
+      .eq('square_item_id', catalogObjectId)
+      .eq('pack_size', 1)
+      .limit(2))
+  }
 
   if (error) {
     console.warn(`Warning: Error looking up item ${catalogObjectId}:`, error.message)
     return null
   }
 
-  return item
+  const rows = (data ?? []) as InventoryItemRecord[]
+  if (rows.length > 1) {
+    console.warn(`⚠️  Several single inventory rows for Square variation ${catalogObjectId}; not updating`)
+    return null
+  }
+  return rows[0] ?? null
 }
 
 async function updateInventoryStock(inventoryItem: InventoryItemRecord, newQuantity: number, movementType: string, reference: string, tenantId: string) {
