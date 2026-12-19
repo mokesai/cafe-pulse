@@ -414,6 +414,35 @@ NEXT_PUBLIC_SITE_URL=https://your-domain.com
 - **Catalog**: `POST /api/webhooks/square/catalog`
 - **Inventory**: `POST /api/webhooks/square/inventory`
 
+**4. Background processing (MOK-106):**
+
+The endpoints check the signature, save the event to `square_webhook_jobs` and answer Square within a second. The sync runs afterwards:
+
+- Right after the response, for that tenant's events.
+- Every minute while jobs are due, through the `square_webhook_worker` pg_cron job, which calls `POST /api/internal/square-webhooks/process`. This covers retries and jobs whose worker stopped.
+
+Jobs for one tenant run one at a time, oldest first. A failed job is retried after 1, 2, 4, 8 and 16 minutes. After 6 attempts it is marked `dead`, keeping its payload and last error; a tenant without a Square configuration goes straight to `dead`. Each catalog sync also covers catalog events received before it started. Every step is logged as one JSON line with `source: "square-webhook"`.
+
+Setup for each environment:
+
+| Where | Setting |
+| -- | -- |
+| Web app | `SQUARE_WEBHOOK_WORKER_SECRET`: a long random value |
+| Supabase Vault | `square_webhook_worker_secret`: the same value |
+| Supabase Vault | `square_webhook_worker_url`: `https://<site>/api/internal/square-webhooks/process` |
+| Web app (optional) | `SQUARE_WEBHOOK_BASE_URL`: the base of the URL registered with Square, if it differs from `NEXT_PUBLIC_SITE_URL` |
+
+Every tenant needs a webhook signature key: events without a valid `x-square-hmacsha256-signature` are rejected with 401. For local development only, `SQUARE_WEBHOOK_ALLOW_UNSIGNED=true` accepts events from tenants without a key. `SQUARE_WEBHOOK_MODE=inline` runs the sync before answering, as before MOK-106; use it only as a fallback.
+
+To see what's waiting or failed:
+
+```sql
+select tenant_id, event_type, status, attempts, next_attempt_at, last_error
+from square_webhook_jobs
+where status in ('pending', 'processing', 'dead')
+order by received_at desc;
+```
+
 ### Bidirectional Sync
 
 **Square → Local (Real-time via Webhooks):**

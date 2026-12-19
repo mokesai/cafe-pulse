@@ -1,6 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
-
-const sha256 = (value: string) => createHash('sha256').update(value).digest()
+import { secretsMatch } from './secret-compare'
 
 /**
  * Whether a request's X-Pipeline-Service-Key matches PIPELINE_SERVICE_KEY, the
@@ -12,6 +10,5 @@ export function isValidPipelineKey(key: string): boolean {
     console.error('[pipeline-key] PIPELINE_SERVICE_KEY is not set; rejecting pipeline request')
     return false
   }
-  // Hashing gives timingSafeEqual the equal lengths it needs.
-  return timingSafeEqual(sha256(key), sha256(expected))
+  return secretsMatch(key, expected)
 }
