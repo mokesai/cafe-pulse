@@ -829,7 +829,9 @@ export type Database = {
           notes: string | null
           pack_size: number
           reorder_point: number
+          square_catalog_item_id: string | null
           square_item_id: string
+          square_variation_id: string | null
           supplier_id: string | null
           tenant_id: string
           unit_cost: number | null
@@ -851,7 +853,9 @@ export type Database = {
           notes?: string | null
           pack_size?: number
           reorder_point?: number
+          square_catalog_item_id?: string | null
           square_item_id: string
+          square_variation_id?: string | null
           supplier_id?: string | null
           tenant_id?: string
           unit_cost?: number | null
@@ -873,7 +877,9 @@ export type Database = {
           notes?: string | null
           pack_size?: number
           reorder_point?: number
+          square_catalog_item_id?: string | null
           square_item_id?: string
+          square_variation_id?: string | null
           supplier_id?: string | null
           tenant_id?: string
           unit_cost?: number | null

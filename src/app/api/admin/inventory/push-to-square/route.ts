@@ -37,11 +37,16 @@ function getSquareHeaders(config: SquareConfig) {
 }
 
 async function getInventoryItemsToPush(supabase: ReturnType<typeof createServiceClient>, tenantId: string, itemIds?: string[]): Promise<InventoryItemToPush[]> {
+  // MOK-255: Square counts are per variation and in individual units, so push
+  // only single rows (pack_size = 1) that are linked to a Square variation.
+  // The variation id is read into `square_item_id`, the field the rest of this
+  // route uses as Square's catalog_object_id.
   let query = supabase
     .from('inventory_items')
-    .select('id, square_item_id, item_name, current_stock, unit_cost, notes')
+    .select('id, square_item_id:square_variation_id, item_name, current_stock, unit_cost, notes')
     .eq('tenant_id', tenantId)
-    .not('square_item_id', 'is', null) // Only items with Square IDs
+    .eq('pack_size', 1)
+    .not('square_variation_id', 'is', null)
 
   if (itemIds && itemIds.length > 0) {
     query = query.in('id', itemIds)

@@ -214,69 +214,53 @@ When inventory items are uploaded with `current_stock > 0`, the system automatic
 
 ## Square Catalog Synchronization
 
-### Overview
-Phase 2 adds Square catalog synchronization to automatically discover and import menu items from your Square account into the inventory system.
+### Overview (MOK-255)
 
-### CLI Tool for Square Sync
+Inventory rows are what the café buys and stocks. People create them: in the
+Admin UI (often while building purchase orders), from invoices, or by bulk
+upload. **Square catalog sync never creates, renames or deletes inventory
+rows**, and never sets suppliers or stock. Prepared items the café sells live in
+the Square menu mirror (`square_menu_items`), not in inventory.
 
-```bash
-# Preview what would be synchronized (dry run)
-node scripts/sync-square-catalog.js --dry-run
+What sync does is *link* each inventory row to Square with two ids:
 
-# Synchronize Square catalog items
-node scripts/sync-square-catalog.js
+| Column | Holds |
+|---|---|
+| `square_catalog_item_id` | the parent Square ITEM id |
+| `square_variation_id` | the Square ITEM_VARIATION id. Square keeps stock counts per variation |
 
-# Specify admin email
-node scripts/sync-square-catalog.js --admin-email=admin@example.com
-```
+The legacy `square_item_id` column is unchanged. It may hold a variation id, an
+item id, or a `manual-<uuid>` placeholder for things that aren't in Square.
 
-### API Endpoint for Square Sync
+The link step (`src/lib/square/inventory-links.ts`) reads `square_item_id` for
+unlinked rows, looks those ids up in Square, and fills both columns:
 
-- **Endpoint:** `POST /api/admin/inventory/sync-square`
-- **Body:** `{ adminEmail: string, dryRun?: boolean }`
+- a variation id → its parent item and the variation itself
+- an item id with one variation → the item and that variation
+- an item id with several variations → the item only (the stocked variation
+  has to be chosen by a person)
+- `manual-…` placeholders are skipped; ids Square doesn't know are reported
 
-### Intelligent Features
+Pack rows and their single row share both ids (pack-pair invariant).
 
-**Smart Supplier Mapping:**
-- Coffee/espresso items → Premium Coffee Roasters
-- Dairy products → Local Dairy Cooperative  
-- Baked goods → Denver Bakery Supply Co
-- Fresh produce → Mountain Fresh Produce
-- Packaging → Eco-Friendly Packaging
+### When it runs
 
-**Intelligent Inventory Defaults:**
-- Coffee beans: 25 lbs stock, Coffee Storage location
-- Dairy: Refrigerator location, gallon units for milk
-- Baked goods: Display Case location, marked as finished products
-- Packaging: Storage Room location, high stock quantities
+- On every `catalog.version.updated` webhook (background queue, MOK-106)
+- Manual: `POST /api/admin/inventory/sync-square` with `{ dryRun?: boolean }`
+- The Square step of `POST /api/admin/inventory/hybrid-sync`
 
-**Processing Logic:**
-- Skips items already in inventory (by square_item_id)
-- Creates automatic stock movements for initial inventory
-- Preserves existing inventory data during sync
-- Provides detailed sync statistics and mapping
+### Stock counts
 
-### Example Sync Output
+- **Square → cafe-pulse:** an `inventory.count.updated` event updates the
+  single row (`pack_size = 1`) whose `square_variation_id` matches. Pack rows
+  are never set from Square. Several single rows for one variation are
+  ambiguous, so none is updated.
+- **cafe-pulse → Square:** Push to Square sends counts only for single rows
+  linked to a variation.
 
-```
-🔄 Square Catalog Synchronization Tool
-📦 Fetching Square catalog...
-✅ Retrieved 45 catalog objects
-📊 Processing Square catalog items...
-Found 32 items in 5 categories
-✨ New item: Breakfast Burrito → Dry Storage (Denver Bakery Supply Co)
-✨ New item: Café Latte → Beverage Station (Premium Coffee Roasters)
-⏩ Skipping existing item: Blueberry Muffin
-
-🎉 Square catalog synchronization completed!
-📋 Sync Summary:
-   📦 Total Square Items: 32
-   🆕 New Items Found: 28
-   ✅ Existing Items Skipped: 4
-   📁 Categories Available: 5
-   💾 Items Inserted: 28
-   📊 Stock Movements Created: 23
-```
+The old CLI scripts `scripts/sync-square-catalog.js` and `scripts/hybrid-sync.js`
+were removed in MOK-255: they created rows with guessed suppliers and stock and
+weren't tenant-scoped.
 
 ## Phase 3: Hybrid Enrichment Process
 
@@ -303,13 +287,13 @@ node scripts/enrich-inventory.js my-enrichments.yaml
 **Complete Hybrid Sync:**
 ```bash
 # Full two-phase sync with preview
-node scripts/hybrid-sync.js --dry-run
+(removed in MOK-255; use POST /api/admin/inventory/hybrid-sync)
 
 # Full sync with custom enrichment file
-node scripts/hybrid-sync.js --enrichment-file=my-enrichments.yaml
+(removed in MOK-255; use POST /api/admin/inventory/hybrid-sync)
 
 # Skip Square sync, only enrich
-node scripts/hybrid-sync.js --skip-square-sync
+(removed in MOK-255; use POST /api/admin/inventory/hybrid-sync)
 ```
 
 **Periodic Sync (Scheduled):**
@@ -362,7 +346,7 @@ inventory_enrichments:
 
 ### Initial Setup
 1. **Upload suppliers**: `node scripts/bulk-upload-suppliers.js suppliers.yaml`
-2. **Sync Square catalog**: `node scripts/sync-square-catalog.js`
+2. **Sync Square catalog**: (removed in MOK-255; use POST /api/admin/inventory/sync-square)
 3. **Enrich with business data**: `node scripts/enrich-inventory.js enrichments.yaml`
 
 ### Ongoing Management
@@ -565,13 +549,13 @@ node scripts/bulk-upload-inventory.js inventory.yaml
 
 **Phase 2 - Square Discovery:**
 ```bash
-node scripts/sync-square-catalog.js --dry-run
-node scripts/sync-square-catalog.js
+(removed in MOK-255; use POST /api/admin/inventory/sync-square)
+(removed in MOK-255; use POST /api/admin/inventory/sync-square)
 ```
 
 **Phase 3 - Hybrid Enrichment:**
 ```bash
-node scripts/hybrid-sync.js --dry-run
+(removed in MOK-255; use POST /api/admin/inventory/hybrid-sync)
 node scripts/enrich-inventory.js enrichments.yaml
 ```
 
@@ -589,12 +573,12 @@ node scripts/setup-square-webhooks.js
 - Manual enrichment: `node scripts/enrich-inventory.js daily-updates.yaml`
 
 **Weekly Management:**  
-- Full sync verification: `node scripts/hybrid-sync.js`
+- Full sync verification: (removed in MOK-255; use POST /api/admin/inventory/hybrid-sync)
 - Review sync health: Check `/api/admin/inventory/sync-status`
 
 **Emergency Procedures:**
 - Force manual sync: `InventorySyncService.forceManualSync('both')`
-- Full rebuild: `node scripts/hybrid-sync.js --replace`
+- Full rebuild: (removed in MOK-255; use POST /api/admin/inventory/hybrid-sync)
 - Webhook reset: `node scripts/setup-square-webhooks.js --delete-all`
 
 ## Final Architecture
