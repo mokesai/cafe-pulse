@@ -181,6 +181,7 @@ const TENANT_CHILD_TABLES = [
   'site_settings',
   'notifications',
   'webhook_events',
+  'square_webhook_jobs',
   'credential_audit_log',
   'user_addresses',
   'user_favorites',
