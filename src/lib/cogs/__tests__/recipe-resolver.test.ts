@@ -182,4 +182,26 @@ describe('depletion movements (MOK-179)', () => {
     expect(stockRowFor(d, 'croissant-4pk')).toBe('croissant-1')
     expect(stockRowFor(d, 'milk')).toBe('milk')
   })
+
+  it('takes a fraction of a case from a pack row with no single row', () => {
+    const d = data()
+    d.inventoryById.set('clam-case', inv('clam-case', { pack_size: 100, unit_cost: 0.25, square_item_id: 'manual-clam' }))
+    const [m] = buildDepletionMovements(
+      d,
+      [{ inventory_item_id: 'clam-case', quantity: 1, unit_cost: 0.25, source: 'recipe' }],
+      { salesTransactionItemId: 'l', orderId: 'o', lineName: 'Panini' },
+    )
+    expect(m.inventory_item_id).toBe('clam-case')
+    expect(m.quantity).toBe(0.01)
+    expect(m.unit_cost).toBe(25)
+  })
+})
+
+describe('grams (MOK-180)', () => {
+  it('converts grams against lb and weight oz, and refuses grams against volume', () => {
+    expect(convertQty(18, 'g', 'lb')).toBeCloseTo(0.039683, 6)
+    expect(convertQty(1, 'lb', 'g')).toBeCloseTo(453.59237, 5)
+    expect(convertQty(28.349523125, 'g', 'oz')).toBeCloseTo(1, 10)
+    expect(convertQty(10, 'g', 'ml')).toBeNull()
+  })
 })

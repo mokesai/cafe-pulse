@@ -31,6 +31,9 @@ export interface InventoryItemCandidate {
   unit_cost: number
   is_ingredient: boolean
   category?: string | null
+  /** What one stock unit holds, e.g. 750 ml per bottle (MOK-180). */
+  content_qty?: number | null
+  content_unit?: string | null
 }
 
 export interface AiRecipeEstimate {
@@ -125,7 +128,7 @@ OUTPUT SCHEMA:
       "inventory_item_id": "<UUID from the provided inventory list>",
       "item_name": "<exact item_name from the provided inventory list>",
       "quantity": <number — how much of this ingredient per serving>,
-      "unit": "<unit string — use the inventory item's unit_type or a sub-unit>",
+      "unit": "<one of: each, g, oz, lb, ml, liter, gallon>",
       "confidence": <0.0–1.0 — how confident you are this ingredient is used>,
       "notes": "<optional brief note about why this ingredient was chosen>"
     }
@@ -138,7 +141,13 @@ RULES:
 - Only use inventory_item_id values from the provided candidate list.
 - If an item clearly has no matching ingredients in the list, return an empty estimates array.
 - Focus on ingredients with is_ingredient=true first.
-- Use realistic cafe/coffee shop quantities (e.g., espresso ~18g, milk for latte ~180ml).
+- Units must be one of: each, g, oz, lb, ml, liter, gallon. No other units (no "shot", "pump", "tbsp").
+- "oz" means FLUID ounces for liquids (milk, syrup) and WEIGHT ounces for solids.
+- The unit must convert to the item's stock unit: weights (g, oz, lb) with weights, volumes (ml, liter, gallon, oz) with volumes.
+  An item counted in "each" with a size (e.g. "each, 750 ml per unit") also takes volume or weight in that size's kind.
+  An item counted in "each" with no size takes only "each".
+- Convert pumps and shots yourself: 1 syrup pump ~0.25 oz, 1 espresso shot ~9 g of beans.
+- Use realistic cafe/coffee shop quantities (e.g., espresso ~18 g, milk for a 12 oz latte ~8 oz).
 - overall_confidence reflects how well the product name/description maps to clear ingredients.
 - Do NOT invent inventory_item_ids — they must match exactly from the provided candidates.`
 }
@@ -152,7 +161,7 @@ function buildUserPrompt(
     : 'unknown'
 
   const candidateList = candidates
-    .map(c => `  - id: "${c.id}" | name: "${c.item_name}" | unit: ${c.unit_type} | cost: $${c.unit_cost.toFixed(4)} | is_ingredient: ${c.is_ingredient}${c.category ? ` | category: ${c.category}` : ''}`)
+    .map(c => `  - id: "${c.id}" | name: "${c.item_name}" | unit: ${c.unit_type}${c.content_qty && c.content_unit ? ` (${c.content_qty} ${c.content_unit} per unit)` : ''} | cost: $${c.unit_cost.toFixed(4)} | is_ingredient: ${c.is_ingredient}${c.category ? ` | category: ${c.category}` : ''}`)
     .join('\n')
 
   return `MENU ITEM:
@@ -222,8 +231,9 @@ function parseAndValidateEstimates(
       inventory_item_id: itemId,
       item_name: candidate.item_name,
       quantity,
+      // Keep the model's unit even if unsupported; review flags it and approve refuses it.
       unit: typeof rawEstimate.unit === 'string' && rawEstimate.unit.trim()
-        ? rawEstimate.unit.trim()
+        ? rawEstimate.unit.trim().toLowerCase()
         : candidate.unit_type,
       confidence,
       is_ai_estimated: true,

@@ -46,10 +46,15 @@ export function buildDepletionMovements(
   for (const ing of ingredients) {
     if (!Number.isFinite(ing.quantity) || ing.quantity <= 0) continue
     const id = stockRowFor(data, ing.inventory_item_id)
-    const unitCost = data.inventoryById.get(id)?.unit_cost ?? ing.unit_cost
+    const row = data.inventoryById.get(id)
+    // A pack row with no single row keeps its stock in packs (that's how invoice confirm adds to
+    // it), so one clamshell from a case of 100 is 0.01 of the case, at the case's cost.
+    const packSize = row && row.pack_size > 1 ? row.pack_size : 1
+    const quantity = ing.quantity / packSize
+    const unitCost = (row?.unit_cost ?? ing.unit_cost) * packSize
     const existing = totals.get(id)
-    if (existing) existing.quantity += ing.quantity
-    else totals.set(id, { quantity: ing.quantity, unit_cost: unitCost })
+    if (existing) existing.quantity += quantity
+    else totals.set(id, { quantity, unit_cost: unitCost })
   }
 
   return [...totals.entries()]
