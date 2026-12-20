@@ -46,6 +46,8 @@ const ITEM_TYPES: Array<{ value: 'ingredient' | 'prepackaged' | 'prepared' | 'su
 export default function InventoryCreateModal({ suppliers, isOpen, onClose }: InventoryCreateModalProps) {
   const queryClient = useQueryClient()
   const [squareResults, setSquareResults] = useState<SquareSearchResult[]>([])
+  // MOK-255: the Square item + variation picked in lookup, saved with the new row
+  const [pickedLink, setPickedLink] = useState<{ itemId: string; variationId: string } | null>(null)
   const [squareSearchLoading, setSquareSearchLoading] = useState(false)
   const [squareSearchError, setSquareSearchError] = useState<string | null>(null)
   const [packPrice, setPackPrice] = useState<string>('0')
@@ -67,6 +69,7 @@ export default function InventoryCreateModal({ suppliers, isOpen, onClose }: Inv
   })
 
   const resetForm = () => {
+    setPickedLink(null)
     setFormData({
       square_item_id: '',
       item_name: '',
@@ -125,6 +128,7 @@ export default function InventoryCreateModal({ suppliers, isOpen, onClose }: Inv
           ? prev.unit_cost
           : (typeof result.price === 'number' ? result.price.toString() : prev.unit_cost)
     }))
+    setPickedLink({ itemId: result.itemId, variationId: result.variationId })
     setSquareResults([])
     toast.success('Linked Square catalog item')
   }
@@ -165,7 +169,12 @@ export default function InventoryCreateModal({ suppliers, isOpen, onClose }: Inv
           is_ingredient: derivedIsIngredient,
           item_type: formData.item_type,
           supplier_id: formData.supplier_id || null,
-          notes: formData.notes || null
+          notes: formData.notes || null,
+          // MOK-255: only a Square id picked in lookup carries a link; a typed id
+          // is linked by the next catalog sync.
+          ...(pickedLink && pickedLink.variationId === formData.square_item_id
+            ? { square_catalog_item_id: pickedLink.itemId, square_variation_id: pickedLink.variationId }
+            : {})
         })
       })
 
