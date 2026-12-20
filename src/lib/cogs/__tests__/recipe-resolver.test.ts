@@ -183,3 +183,12 @@ describe('depletion movements (MOK-179)', () => {
     expect(stockRowFor(d, 'milk')).toBe('milk')
   })
 })
+
+describe('grams (MOK-180)', () => {
+  it('converts grams against lb and weight oz, and refuses grams against volume', () => {
+    expect(convertQty(18, 'g', 'lb')).toBeCloseTo(0.039683, 6)
+    expect(convertQty(1, 'lb', 'g')).toBeCloseTo(453.59237, 5)
+    expect(convertQty(28.349523125, 'g', 'oz')).toBeCloseTo(1, 10)
+    expect(convertQty(10, 'g', 'ml')).toBeNull()
+  })
+})

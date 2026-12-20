@@ -26,15 +26,19 @@ function isStringArray(val: unknown): val is string[] {
   return Array.isArray(val) && val.every(v => typeof v === 'string')
 }
 
+/** Most products one request may estimate; each is one AI call (~5-20 s). */
+const MAX_PRODUCTS_PER_REQUEST = 10
+export const maxDuration = 300
+
 export async function POST(request: NextRequest) {
   try {
     const authResult = await requireAdminAuth(request)
     if (!isAdminAuthSuccess(authResult)) return authResult
+    const { userId } = authResult
 
     const tenantId = await getCurrentTenantId()
     const supabase = createServiceClient()
 
-    // Parse request body
     let body: unknown
     try {
       body = await request.json()
@@ -42,7 +46,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
     }
 
-    const { product_ids } = body as { product_ids?: unknown }
+    const { product_ids, force } = body as { product_ids?: unknown; force?: unknown }
     if (!isStringArray(product_ids) || product_ids.length === 0) {
       return NextResponse.json(
         { error: 'product_ids must be a non-empty array of strings' },
@@ -50,14 +54,13 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    if (product_ids.length > 50) {
+    if (product_ids.length > MAX_PRODUCTS_PER_REQUEST) {
       return NextResponse.json(
-        { error: 'product_ids must contain 50 or fewer items per request' },
+        { error: `Estimate at most ${MAX_PRODUCTS_PER_REQUEST} products at a time.` },
         { status: 400 }
       )
     }
 
-    // Fetch the products from cogs_products
     const { data: products, error: productsError } = await supabase
       .from('cogs_products')
       .select('id, square_item_id, name, category')
@@ -75,26 +78,48 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Fetch all active inventory items as ingredient candidates
+    // Skip products that already have an approved recipe, unless asked to re-estimate them.
+    const { data: withRecipe, error: recipeError } = await supabase
+      .from('cogs_product_recipes')
+      .select('product_id')
+      .eq('tenant_id', tenantId)
+      .in('product_id', products.map(p => p.id))
+    if (recipeError) {
+      return NextResponse.json({ error: recipeError.message }, { status: 500 })
+    }
+    const hasRecipe = new Set((withRecipe ?? []).map(r => r.product_id as string))
+    const toEstimate = force === true ? products : products.filter(p => !hasRecipe.has(p.id as string))
+    const skipped = products.filter(p => !toEstimate.includes(p)).map(p => ({ id: p.id, name: p.name, reason: 'has_recipe' }))
+
+    if (toEstimate.length === 0) {
+      return NextResponse.json({ success: true, data: [], generated_count: 0, skipped })
+    }
+
+    // Ingredient candidates: live rows only, single rows only (pack rows are the same stock).
     const { data: inventoryItems, error: inventoryError } = await supabase
       .from('inventory_items')
-      .select('id, item_name, unit_type, unit_cost, is_ingredient')
+      .select('id, item_name, unit_type, unit_cost, is_ingredient, item_type, pack_size, content_qty, content_unit')
       .eq('tenant_id', tenantId)
+      .is('deleted_at', null)
       .order('item_name', { ascending: true })
 
     if (inventoryError) {
       return NextResponse.json({ error: inventoryError.message }, { status: 500 })
     }
 
-    const candidates: InventoryItemCandidate[] = (inventoryItems ?? []).map(item => ({
-      id: item.id as string,
-      item_name: item.item_name as string,
-      unit_type: (item.unit_type as string) || 'each',
-      unit_cost: typeof item.unit_cost === 'number' ? item.unit_cost : 0,
-      is_ingredient: Boolean(item.is_ingredient),
-    }))
+    const candidates: InventoryItemCandidate[] = (inventoryItems ?? [])
+      .filter(item => (Number(item.pack_size) || 1) === 1 && item.item_type !== 'prepared')
+      .map(item => ({
+        id: item.id as string,
+        item_name: item.item_name as string,
+        unit_type: (item.unit_type as string) || 'each',
+        unit_cost: Number(item.unit_cost ?? 0),
+        is_ingredient: Boolean(item.is_ingredient) || item.item_type === 'ingredient',
+        content_qty: item.content_qty !== null && item.content_qty !== undefined ? Number(item.content_qty) : null,
+        content_unit: (item.content_unit as string | null) ?? null,
+      }))
 
-    const productInputs: SquareProductInput[] = products.map(p => ({
+    const productInputs: SquareProductInput[] = toEstimate.map(p => ({
       id: p.id as string,
       square_item_id: p.square_item_id as string,
       name: p.name as string,
@@ -103,11 +128,12 @@ export async function POST(request: NextRequest) {
 
     // Generate AI estimates (no DB writes to cogs_product_recipes — AC-19)
     const aiResults = await generateRecipeEstimates(productInputs, candidates)
+    const squareIdByProduct = new Map(toEstimate.map(p => [p.id as string, p.square_item_id as string]))
 
-    // Upsert results into ai_recipe_estimates
     const upsertRows = aiResults.map(result => ({
       tenant_id: tenantId,
-      square_product_id: result.product_id,
+      product_id: result.product_id,
+      square_product_id: squareIdByProduct.get(result.product_id) ?? result.product_id,
       product_name: result.product_name,
       estimated_ingredients: result.estimates.map(e => ({
         inventory_item_id: e.inventory_item_id,
@@ -121,6 +147,11 @@ export async function POST(request: NextRequest) {
       ai_confidence: result.overall_confidence,
       ai_reasoning: result.ai_reasoning ?? null,
       review_status: 'pending',
+      reviewed_by: null,
+      reviewed_at: null,
+      review_notes: null,
+      approved_ingredients: null,
+      promoted_recipe_id: null,
       generated_at: new Date().toISOString(),
     }))
 
@@ -130,13 +161,23 @@ export async function POST(request: NextRequest) {
         onConflict: 'tenant_id,square_product_id',
         ignoreDuplicates: false,
       })
-      .select('id, square_product_id, product_name, estimated_ingredients, ai_model, ai_confidence, ai_reasoning, review_status, generated_at')
+      .select('id, product_id, square_product_id, product_name, estimated_ingredients, ai_model, ai_confidence, ai_reasoning, review_status, generated_at')
 
     if (upsertError) {
       return NextResponse.json({ error: upsertError.message }, { status: 500 })
     }
 
-    // Annotate saved estimates with is_ai_estimated flag
+    console.info(JSON.stringify({
+      tag: 'audit',
+      action: 'cogs.ai_recipe.generate',
+      tenant_id: tenantId,
+      actor_id: userId,
+      product_ids: toEstimate.map(p => p.id),
+      estimate_ids: (savedEstimates ?? []).map(e => e.id),
+      model: aiResults[0]?.ai_model ?? null,
+      confidences: aiResults.map(r => r.overall_confidence),
+    }))
+
     const responseData = (savedEstimates ?? []).map(row => ({
       ...row,
       is_ai_estimated: true,
@@ -149,6 +190,7 @@ export async function POST(request: NextRequest) {
       success: true,
       data: responseData,
       generated_count: responseData.length,
+      skipped,
     })
   } catch (err) {
     console.error('[cogs/recipes/generate] Unexpected error:', err)

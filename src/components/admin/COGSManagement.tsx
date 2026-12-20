@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Download, RefreshCw } from 'lucide-react'
+import AiRecipeReview from '@/components/admin/cogs/AiRecipeReview'
 
 type PeriodType = 'weekly' | 'monthly' | 'annual' | 'custom'
 type PeriodStatus = 'open' | 'closed'
@@ -1411,6 +1412,7 @@ export default function COGSManagement() {
 
       {activeTab === 'recipes' && (
         <div className="space-y-6">
+          <AiRecipeReview />
           <div className="rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
             <div className="flex items-center justify-between gap-4">
               <div>

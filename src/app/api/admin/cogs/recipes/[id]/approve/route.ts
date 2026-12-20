@@ -1,42 +1,20 @@
 /**
  * POST /api/admin/cogs/recipes/[id]/approve
  *
- * Promotes an ai_recipe_estimates record to cogs_product_recipes.
- * Accepts optional { approved_ingredients } to override AI estimates.
+ * Promotes a pending ai_recipe_estimates row to an approved recipe for its product.
+ * Body (optional): { approved_ingredients: [{ inventory_item_id, qty | quantity, unit, loss_pct? }] }
+ * — the operator's edited lines. Without it the AI's lines are used as they are.
  *
- * Steps:
- * 1. Load ai_recipe_estimates record
- * 2. Find or create cogs_products row for the square_product_id
- * 3. Insert cogs_product_recipes row
- * 4. Insert cogs_product_recipe_lines for each ingredient
- * 5. Mark ai_recipe_estimates.review_status = 'approved'
- * 6. Set ai_recipe_estimates.promoted_recipe_id
- *
- * FR-17, AC-19
+ * Every line is checked first (tenant's own live item, supported unit, a unit that can come off
+ * that item's stock). approve_ai_recipe_estimate() then, in one transaction, ends the product's
+ * current recipe, writes the new recipe and lines, and marks the estimate approved (MOK-180).
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getCurrentTenantId } from '@/lib/tenant/context'
-
-interface RecipeIngredient {
-  inventory_item_id: string
-  quantity: number
-  unit: string
-  loss_pct?: number
-}
-
-function isValidIngredient(val: unknown): val is RecipeIngredient {
-  if (!val || typeof val !== 'object') return false
-  const v = val as Record<string, unknown>
-  return (
-    typeof v.inventory_item_id === 'string' &&
-    typeof v.quantity === 'number' &&
-    v.quantity > 0 &&
-    typeof v.unit === 'string'
-  )
-}
+import { validateRecipeLines } from '@/lib/cogs/recipe-lines'
 
 export async function POST(
   request: NextRequest,
@@ -45,6 +23,7 @@ export async function POST(
   try {
     const authResult = await requireAdminAuth(request)
     if (!isAdminAuthSuccess(authResult)) return authResult
+    const { userId } = authResult
 
     const { id } = await params
     if (!id) {
@@ -54,166 +33,78 @@ export async function POST(
     const tenantId = await getCurrentTenantId()
     const supabase = createServiceClient()
 
-    // Parse optional override ingredients
-    let approvedIngredients: RecipeIngredient[] | undefined
-    try {
-      const body = await request.json().catch(() => ({})) as { approved_ingredients?: unknown }
-      if (Array.isArray(body.approved_ingredients)) {
-        const valid = body.approved_ingredients.filter(isValidIngredient)
-        if (valid.length > 0) approvedIngredients = valid
-      }
-    } catch {
-      // No body — use AI estimates as-is
-    }
+    const body = (await request.json().catch(() => ({}))) as { approved_ingredients?: unknown }
+    const edited = Array.isArray(body.approved_ingredients)
 
-    // Load the estimate
     const { data: estimate, error: fetchError } = await supabase
       .from('ai_recipe_estimates')
-      .select('*')
+      .select('id, product_id, product_name, review_status, estimated_ingredients, promoted_recipe_id')
       .eq('id', id)
       .eq('tenant_id', tenantId)
-      .single()
+      .maybeSingle()
 
-    if (fetchError || !estimate) {
+    if (fetchError) {
+      return NextResponse.json({ error: fetchError.message }, { status: 500 })
+    }
+    if (!estimate) {
       return NextResponse.json({ error: 'Estimate not found' }, { status: 404 })
     }
-
     if (estimate.review_status === 'approved') {
       return NextResponse.json(
         { error: 'Estimate is already approved', promoted_recipe_id: estimate.promoted_recipe_id },
         { status: 409 }
       )
     }
-
     if (estimate.review_status === 'rejected') {
       return NextResponse.json(
         { error: 'Cannot approve a rejected estimate. Generate a new estimate first.' },
         { status: 409 }
       )
     }
-
-    // Determine ingredients to use
-    const estimatedIngredients = (estimate.estimated_ingredients as unknown[]) ?? []
-    const ingredientsToUse: RecipeIngredient[] = approvedIngredients ?? estimatedIngredients
-      .filter(isValidIngredient)
-
-    if (ingredientsToUse.length === 0) {
+    if (!estimate.product_id) {
       return NextResponse.json(
-        { error: 'No valid ingredients to promote. Provide approved_ingredients or ensure the estimate has ingredients.' },
+        { error: 'This estimate is not linked to a product. Generate a new estimate.' },
         { status: 422 }
       )
     }
 
-    // Find cogs_products row for this square_product_id
-    const { data: cogsProduct, error: productError } = await supabase
-      .from('cogs_products')
-      .select('id')
-      .eq('tenant_id', tenantId)
-      .eq('square_item_id', estimate.square_product_id as string)
-      .maybeSingle()
-
-    if (productError) {
-      return NextResponse.json({ error: productError.message }, { status: 500 })
-    }
-
-    let cogsProductId: string
-
-    if (cogsProduct) {
-      cogsProductId = cogsProduct.id as string
-    } else {
-      // Create cogs_products entry if it doesn't exist
-      const { data: newProduct, error: createError } = await supabase
-        .from('cogs_products')
-        .insert({
-          tenant_id: tenantId,
-          square_item_id: estimate.square_product_id as string,
-          name: estimate.product_name as string,
-          is_active: true,
-        })
-        .select('id')
-        .single()
-
-      if (createError || !newProduct) {
-        return NextResponse.json(
-          { error: `Failed to create cogs_products entry: ${createError?.message}` },
-          { status: 500 }
-        )
-      }
-
-      cogsProductId = newProduct.id as string
-    }
-
-    // Insert cogs_product_recipes row
-    const now = new Date().toISOString()
-    const { data: recipe, error: recipeError } = await supabase
-      .from('cogs_product_recipes')
-      .insert({
-        tenant_id: tenantId,
-        product_id: cogsProductId,
-        version: 1,
-        effective_from: now,
-        yield_qty: 1,
-        yield_unit: 'each',
-        notes: `AI-estimated recipe — approved via exception queue. Model: ${estimate.ai_model ?? 'openai/gpt-4o'}`,
-      })
-      .select('id')
-      .single()
-
-    if (recipeError || !recipe) {
+    const rawLines = edited ? body.approved_ingredients : estimate.estimated_ingredients
+    const check = await validateRecipeLines(supabase, tenantId, rawLines)
+    if (!check.ok) {
       return NextResponse.json(
-        { error: `Failed to create recipe: ${recipeError?.message}` },
-        { status: 500 }
+        { error: 'Fix these recipe lines before approving.', details: check.errors },
+        { status: 422 }
       )
     }
 
-    const recipeId = recipe.id as string
+    const { data: recipeId, error: approveError } = await supabase.rpc('approve_ai_recipe_estimate', {
+      p_tenant_id: tenantId,
+      p_estimate_id: id,
+      p_lines: check.lines,
+      p_actor_id: userId,
+      p_edited: edited,
+    })
 
-    // Insert cogs_product_recipe_lines
-    const recipeLines = ingredientsToUse.map(ing => ({
+    if (approveError) {
+      if (/estimate_not_pending/.test(approveError.message)) {
+        return NextResponse.json({ error: 'Estimate is no longer pending.' }, { status: 409 })
+      }
+      return NextResponse.json({ error: approveError.message }, { status: 500 })
+    }
+
+    console.info(JSON.stringify({
+      tag: 'audit',
+      action: 'cogs.ai_recipe.approve',
       tenant_id: tenantId,
+      actor_id: userId,
+      estimate_id: id,
+      product_id: estimate.product_id,
       recipe_id: recipeId,
-      inventory_item_id: ing.inventory_item_id,
-      qty: ing.quantity,
-      unit: ing.unit,
-      loss_pct: ing.loss_pct ?? 0,
+      edited,
+      line_count: check.lines.length,
     }))
 
-    const { error: linesError } = await supabase
-      .from('cogs_product_recipe_lines')
-      .insert(recipeLines)
-
-    if (linesError) {
-      // Rollback recipe (best-effort)
-      await supabase.from('cogs_product_recipes').delete().eq('id', recipeId)
-      return NextResponse.json(
-        { error: `Failed to create recipe lines: ${linesError.message}` },
-        { status: 500 }
-      )
-    }
-
-    // Mark estimate as approved
-    const { error: updateError } = await supabase
-      .from('ai_recipe_estimates')
-      .update({
-        review_status: 'approved',
-        reviewed_at: now,
-        promoted_recipe_id: recipeId,
-        approved_ingredients: approvedIngredients
-          ? ingredientsToUse
-          : null,
-      })
-      .eq('id', id)
-      .eq('tenant_id', tenantId)
-
-    if (updateError) {
-      console.warn('[approve] Failed to update estimate status:', updateError.message)
-      // Non-fatal — recipe was created successfully
-    }
-
-    return NextResponse.json({
-      success: true,
-      promoted_recipe_id: recipeId,
-    })
+    return NextResponse.json({ success: true, promoted_recipe_id: recipeId })
   } catch (err) {
     console.error('[cogs/recipes/approve] Unexpected error:', err)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

@@ -10,42 +10,47 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-export type Unit = 'each' | 'lb' | 'oz' | 'gallon' | 'liter' | 'ml'
+export type Unit = 'each' | 'g' | 'lb' | 'oz' | 'gallon' | 'liter' | 'ml'
+
+/** Units a recipe line may use (MOK-180). Stock units are the same minus 'g'. */
+export const RECIPE_UNITS: readonly Unit[] = ['each', 'g', 'oz', 'lb', 'ml', 'liter', 'gallon']
 
 export function toUnit(value: unknown): Unit | null {
   if (typeof value !== 'string') return null
   const v = value.trim().toLowerCase()
-  if (v === 'each' || v === 'lb' || v === 'oz' || v === 'gallon' || v === 'liter' || v === 'ml') return v
-  return null
+  return (RECIPE_UNITS as readonly string[]).includes(v) ? (v as Unit) : null
 }
 
-const ML_PER: Record<'gallon' | 'liter' | 'ml' | 'fl_oz', number> = {
-  gallon: 3785.411784,
-  liter: 1000,
+const GRAMS_PER: Partial<Record<Unit, number>> = {
+  g: 1,
+  oz: 28.349523125, // weight ounce
+  lb: 453.59237,
+}
+
+const ML_PER: Partial<Record<Unit, number>> = {
   ml: 1,
-  fl_oz: 29.5735295625, // US fluid ounce; 128 to the gallon
+  liter: 1000,
+  gallon: 3785.411784,
+  oz: 29.5735295625, // US fluid ounce; 128 to the gallon
 }
 
 /**
- * Convert between recipe and stock units. "oz" is a weight ounce against lb, and a US fluid
- * ounce against a volume unit (gallon, liter, ml): a latte recipe's "8 oz milk" comes off
- * milk stocked in gallons. Returns null when the units can't be converted (each vs oz).
+ * Convert between recipe and stock units. Weight units (g, oz, lb) convert among themselves,
+ * with oz a weight ounce; volume units (ml, liter, gallon, oz) convert among themselves, with oz
+ * a US fluid ounce. A latte recipe's "8 oz milk" comes off milk stocked in gallons, and "18 g"
+ * of espresso comes off beans stocked in lb. Returns null across kinds (each vs oz, g vs ml).
  */
 export function convertQty(qty: number, from: Unit, to: Unit): number | null {
   if (!Number.isFinite(qty)) return null
   if (from === to) return qty
 
-  // Mass
-  if (from === 'lb' && to === 'oz') return qty * 16
-  if (from === 'oz' && to === 'lb') return qty / 16
+  const fromG = GRAMS_PER[from]
+  const toG = GRAMS_PER[to]
+  if (fromG && toG) return (qty * fromG) / toG
 
-  // Volume (base = ml); oz here means fluid ounces
-  const volume = (u: Unit) => (u === 'oz' ? ML_PER.fl_oz : u === 'gallon' || u === 'liter' || u === 'ml' ? ML_PER[u] : null)
-  const fromFactor = volume(from)
-  const toFactor = volume(to)
-  if (fromFactor && toFactor && (from !== 'oz' || to !== 'oz')) {
-    return (qty * fromFactor) / toFactor
-  }
+  const fromMl = ML_PER[from]
+  const toMl = ML_PER[to]
+  if (fromMl && toMl) return (qty * fromMl) / toMl
 
   return null
 }
