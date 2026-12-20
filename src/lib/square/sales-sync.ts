@@ -9,12 +9,20 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { getTenantSquareConfig } from '@/lib/square/config'
 import type { SquareConfig } from '@/lib/square/types'
+import {
+  extractModifiers,
+  loadRecipeData,
+  resolveSaleLine,
+  type RecipeData,
+} from '@/lib/cogs/recipe-resolver'
+import { buildDepletionMovements } from '@/lib/cogs/depletion'
 
-type ImpactType = 'auto' | 'manual' | 'ignored'
+type ImpactType = 'auto' | 'manual' | 'ignored' | 'recipe'
 
 interface InventoryRow {
   id: string
   square_item_id: string
+  square_variation_id?: string | null
   item_name: string
   current_stock: number
   pack_size?: number | null
@@ -27,6 +35,12 @@ export interface SyncMetrics {
   autoDecrements: number
   manualPending: number
   ignoredLines: number
+  /** Sale lines deducted through an approved recipe (MOK-179). */
+  recipeLines: number
+  /** Sale lines for a known sellable that has no approved recipe yet. */
+  noRecipeLines: number
+  /** Ingredient stock movements written for recipe lines. */
+  ingredientDepletions: number
   itemSummaries: Array<{
     name: string
     quantity: number
@@ -52,7 +66,7 @@ export interface RunSalesSyncOptions {
 
 export type RunSalesSyncResult =
   | { ok: true; runId: string; metrics: SyncMetrics }
-  | { ok: false; skipped: 'not_configured' }
+  | { ok: false; skipped: 'not_configured' | 'location_owned_by_other_tenant' }
   | { ok: false; error: string }
 
 const SQUARE_VERSION = '2024-12-18'
@@ -139,31 +153,43 @@ async function updateSyncRun(
   }
 }
 
-async function fetchInventoryMap(supabase: SupabaseClient, tenantId: string) {
+/**
+ * Inventory rows a Square sale line can decrement, keyed by the Square id on the sale line.
+ * Sale lines carry the VARIATION id, so rows linked with square_variation_id match first
+ * (MOK-255). Rows not linked yet fall back to the legacy square_item_id. The single row
+ * (pack_size 1) wins over its pack sibling: Square sells individuals.
+ */
+export async function fetchInventoryMap(supabase: SupabaseClient, tenantId: string) {
   const { data, error } = await supabase
     .from('inventory_items')
-    .select('id, square_item_id, item_name, current_stock, pack_size, item_type, auto_decrement')
+    .select('id, square_item_id, square_variation_id, item_name, current_stock, pack_size, item_type, auto_decrement')
     .eq('tenant_id', tenantId)
+    .is('deleted_at', null)
 
   if (error) {
     throw new Error(`Failed to load inventory items: ${error.message}`)
   }
 
   const map = new Map<string, InventoryRow>()
-  for (const item of data || []) {
-    if (item.square_item_id) {
-      const candidate = item as InventoryRow
-      const existing = map.get(item.square_item_id)
-      if (!existing) {
-        map.set(item.square_item_id, candidate)
-        continue
-      }
-      const existingPackSize = Number(existing.pack_size) || 1
-      const candidatePackSize = Number(candidate.pack_size) || 1
-      if (candidatePackSize === 1 && existingPackSize !== 1) {
-        map.set(item.square_item_id, candidate)
-      }
+  const consider = (key: string | null | undefined, candidate: InventoryRow) => {
+    if (!key) return
+    const existing = map.get(key)
+    if (!existing) {
+      map.set(key, candidate)
+      return
     }
+    const existingPackSize = Number(existing.pack_size) || 1
+    const candidatePackSize = Number(candidate.pack_size) || 1
+    if (candidatePackSize === 1 && existingPackSize !== 1) {
+      map.set(key, candidate)
+    }
+  }
+
+  const rows = (data || []) as InventoryRow[]
+  for (const item of rows) consider(item.square_variation_id, item)
+  for (const item of rows) {
+    if (item.square_variation_id) continue
+    if (item.square_item_id && !map.has(item.square_item_id)) consider(item.square_item_id, item)
   }
   return map
 }
@@ -218,7 +244,7 @@ type SquareOrderLineItem = {
   total_tax_money?: SquareOrderMoney
 }
 
-type SquareOrder = {
+export type SquareOrder = {
   id: string
   location_id?: string
   order_number?: string
@@ -408,7 +434,7 @@ async function insertTransactionItems(
   dryRun: boolean
 ) {
   if (items.length === 0 || dryRun) {
-    return
+    return [] as Array<{ id: string }>
   }
 
   const payload = items.map(item => ({
@@ -424,13 +450,16 @@ async function insertTransactionItems(
     metadata: item.metadata ?? null
   }))
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('sales_transaction_items')
     .insert(payload)
+    .select('id')
 
   if (error) {
     throw new Error(`Failed to insert transaction items: ${error.message}`)
   }
+  // PostgREST returns inserted rows in payload order.
+  return (data ?? []) as Array<{ id: string }>
 }
 
 async function applyAutoDecrements(
@@ -493,6 +522,221 @@ async function applyAutoDecrements(
   }
 }
 
+function emptyMetrics(): SyncMetrics {
+  return {
+    ordersProcessed: 0,
+    autoDecrements: 0,
+    manualPending: 0,
+    ignoredLines: 0,
+    recipeLines: 0,
+    noRecipeLines: 0,
+    ingredientDepletions: 0,
+    itemSummaries: [],
+  }
+}
+
+/**
+ * Record a batch of Square orders for one tenant and apply their stock effects:
+ * - prepackaged / supply items linked to the sold variation go down by the quantity sold;
+ * - prepared items with an approved recipe deduct each ingredient (MOK-179), one stock
+ *   movement per ingredient per sale line, idempotent on the sale line;
+ * - known sellables without an approved recipe are recorded and flagged (no_recipe).
+ * Exported so tests can drive it with fixture orders.
+ */
+export async function processSalesOrders(
+  supabase: SupabaseClient,
+  tenantId: string,
+  orders: SquareOrder[],
+  opts: { syncRunId: string; sinceTimestamp?: string | null; dryRun?: boolean; deadlineMs?: number },
+): Promise<{ metrics: SyncMetrics; latestOrderedAt?: string }> {
+  const dryRun = Boolean(opts.dryRun)
+  const sinceTimestamp = opts.sinceTimestamp ?? null
+  const inventoryMap = await fetchInventoryMap(supabase, tenantId)
+  const recipeData: RecipeData = await loadRecipeData(supabase, tenantId)
+  const metrics = emptyMetrics()
+
+  const autoItemsForAdjustment: Array<{
+    inventory: InventoryRow
+    quantity: number
+    orderId: string
+    lineName: string
+  }> = []
+
+  let latestOrderedAt: string | undefined
+
+  for (const order of orders) {
+    if (opts.deadlineMs && Date.now() > opts.deadlineMs) {
+      console.warn(
+        `Sales sync: time budget reached for tenant ${tenantId} after ` +
+          `${metrics.ordersProcessed} orders; persisting progress and resuming next run (MOK-186).`
+      )
+      break
+    }
+
+    const orderedAt = order.created_at
+    if (sinceTimestamp && orderedAt && new Date(orderedAt) <= new Date(sinceTimestamp)) {
+      continue
+    }
+
+    // The watermark moves past every order this run reads, recorded now or already recorded
+    // (MOK-258). Advancing only on newly recorded orders left a run stuck re-reading the same
+    // already-recorded batch forever, never reaching new orders.
+    if (orderedAt && (!latestOrderedAt || new Date(orderedAt) > new Date(latestOrderedAt))) {
+      latestOrderedAt = orderedAt
+    }
+
+    const transactionResult = await insertSalesTransaction(supabase, tenantId, order, opts.syncRunId, dryRun)
+
+    if (!transactionResult) continue
+    if (!transactionResult.wasInserted && !dryRun) {
+      continue
+    }
+
+    metrics.ordersProcessed += 1
+
+    const saleAt = orderedAt ? new Date(orderedAt) : new Date()
+    const lineItemsPayload: Parameters<typeof insertTransactionItems>[3] = []
+    const recipeResolutions: Array<ReturnType<typeof resolveSaleLine> | null> = []
+
+    for (const [lineIndex, lineItem] of (order.line_items ?? []).entries()) {
+      const rawCatalogId = lineItem.catalog_object_id || lineItem.variation_id || null
+      const generatedCatalogId = rawCatalogId || lineItem.uid || `${order.id}-line-${lineIndex}`
+      const quantity = parseQuantity(lineItem.quantity)
+      const lineName = lineItem.name || 'Unnamed Item'
+      const inventoryItem = rawCatalogId ? inventoryMap.get(rawCatalogId) : undefined
+      const modifiersMeta = (lineItem.modifiers ?? []).map(mod => ({
+        uid: mod.uid ?? null,
+        catalog_object_id: mod.catalog_object_id ?? null,
+        name: mod.name,
+        quantity: mod.quantity,
+        base_price_money: mod.base_price_money,
+        total_price_money: mod.total_price_money
+      }))
+
+      let { impactType, reason } = mapImpactType(inventoryItem)
+      let resolution: ReturnType<typeof resolveSaleLine> | null = null
+      let noRecipe = false
+
+      // Lines sold as a stocked item decrement that item. Everything else goes through recipes.
+      if (impactType !== 'auto' && rawCatalogId && quantity > 0) {
+        const resolved = resolveSaleLine(recipeData, {
+          sellableKey: lineItem.variation_id || rawCatalogId,
+          soldQty: quantity,
+          modifiers: extractModifiers({ modifiers: modifiersMeta }),
+          at: Number.isNaN(saleAt.getTime()) ? new Date() : saleAt,
+        })
+        if (resolved.hasRecipe || resolved.modifiersWithRecipe > 0) {
+          impactType = 'recipe'
+          reason = undefined
+          resolution = resolved
+        } else if (resolved.sellable) {
+          noRecipe = true
+          if (impactType === 'ignored') reason = 'No approved recipe'
+        }
+      }
+
+      if (impactType === 'auto' && inventoryItem) {
+        metrics.autoDecrements += quantity
+        autoItemsForAdjustment.push({ inventory: inventoryItem, quantity, orderId: order.id, lineName })
+      } else if (impactType === 'recipe') {
+        metrics.recipeLines += quantity
+      } else if (impactType === 'manual') {
+        metrics.manualPending += quantity
+      } else {
+        metrics.ignoredLines += quantity
+      }
+      if (noRecipe) metrics.noRecipeLines += quantity
+
+      metrics.itemSummaries.push({ name: lineName, quantity, impact: impactType })
+      recipeResolutions.push(resolution)
+
+      lineItemsPayload.push({
+        inventory_item_id: inventoryItem?.id ?? null,
+        square_catalog_object_id: generatedCatalogId,
+        name: lineName,
+        quantity,
+        impact_type: impactType,
+        impact_reason: reason ?? (rawCatalogId ? undefined : 'No catalog object id'),
+        unit: lineItem.unit_price?.measurement_unit?.type,
+        metadata: {
+          original_catalog_object_id: rawCatalogId,
+          variation_id: lineItem.variation_id,
+          uid: lineItem.uid,
+          modifiers: modifiersMeta,
+          base_price_money: lineItem.base_price_money,
+          gross_sales_money: lineItem.gross_sales_money,
+          total_tax_money: lineItem.total_tax_money,
+          ...(noRecipe ? { no_recipe: true } : {}),
+          ...(resolution?.sellable ? { cogs_sellable_id: resolution.sellable.id } : {}),
+        }
+      })
+    }
+
+    const inserted = await insertTransactionItems(supabase, tenantId, transactionResult.id, lineItemsPayload, dryRun)
+
+    const lineMovements = recipeResolutions.flatMap((resolution, index) => {
+      if (!resolution) return []
+      const saleLineId = dryRun ? `dry-run-${order.id}-${index}` : inserted[index]?.id
+      if (!saleLineId) return []
+      return buildDepletionMovements(recipeData, resolution.ingredients, {
+        salesTransactionItemId: saleLineId,
+        orderId: order.id,
+        lineName: lineItemsPayload[index].name,
+      })
+    })
+
+    if (lineMovements.length > 0) {
+      if (dryRun) {
+        metrics.ingredientDepletions += lineMovements.length
+      } else {
+        const { data: applied, error } = await supabase.rpc('apply_sale_depletions', {
+          p_tenant_id: tenantId,
+          p_movements: lineMovements,
+        })
+        if (error) {
+          throw new Error(`Failed to apply recipe depletions for order ${order.id}: ${error.message}`)
+        }
+        const appliedCount = Number(applied ?? 0)
+        metrics.ingredientDepletions += appliedCount
+        console.info(JSON.stringify({
+          tag: 'audit',
+          action: 'inventory.recipe_depletion',
+          tenant_id: tenantId,
+          actor_id: null,
+          square_order_id: order.id,
+          sales_transaction_id: transactionResult.id,
+          movements_requested: lineMovements.length,
+          movements_applied: appliedCount,
+        }))
+      }
+    }
+  }
+
+  await applyAutoDecrements(supabase, tenantId, autoItemsForAdjustment, dryRun)
+
+  metrics.lastOrderedAt = latestOrderedAt
+  return { metrics, latestOrderedAt }
+}
+
+/**
+ * True when another active tenant has claimed this Square location (tenants.square_location_id)
+ * and this tenant has not. A tenant that claims the location itself always syncs it.
+ */
+export async function locationOwnedByAnotherTenant(
+  supabase: SupabaseClient,
+  tenantId: string,
+  locationId: string,
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('tenants')
+    .select('id')
+    .eq('square_location_id', locationId)
+    .eq('is_active', true)
+  if (error) throw new Error(`Failed to check Square location owner: ${error.message}`)
+  const owners = (data ?? []).map(t => t.id as string)
+  return owners.length > 0 && !owners.includes(tenantId)
+}
+
 /**
  * Run a Square sales sync for one tenant. Loads the tenant's Square config itself and returns a
  * structured result instead of an HTTP response, so it can be called from API routes, the
@@ -517,6 +761,17 @@ export async function runSalesSync(
     return { ok: false, skipped: 'not_configured' }
   }
 
+  // A tenant must not sync a Square location another tenant owns (MOK-258). The default tenant
+  // falls back to the deployment's env credentials (MOK-257); in production those belong to a
+  // real cafe's tenant, so the default tenant was recording that cafe's orders under itself.
+  if (await locationOwnedByAnotherTenant(supabase, tenantId, squareConfig.locationId)) {
+    console.warn(
+      `Sales sync: skipping tenant ${tenantId}; Square location ${squareConfig.locationId} ` +
+        'belongs to another tenant (MOK-258).'
+    )
+    return { ok: false, skipped: 'location_owned_by_other_tenant' }
+  }
+
   const dryRun = Boolean(opts.dryRun)
   let currentRunId: string | null = null
 
@@ -529,130 +784,13 @@ export async function runSalesSync(
     const maxOrders = opts.maxOrders ?? 1000
 
     const { orders, cursor } = await fetchSquareOrders(squareConfig, sinceTimestamp, maxOrders)
-    const inventoryMap = await fetchInventoryMap(supabase, tenantId)
-
-    const metrics: SyncMetrics = {
-      ordersProcessed: 0,
-      autoDecrements: 0,
-      manualPending: 0,
-      ignoredLines: 0,
-      itemSummaries: [],
-      nextCursor: cursor ?? null
-    }
-
-    const autoItemsForAdjustment: Array<{
-      inventory: InventoryRow
-      quantity: number
-      orderId: string
-      lineName: string
-    }> = []
-
-    let latestOrderedAt: string | undefined
-
-    for (const order of orders) {
-      if (opts.deadlineMs && Date.now() > opts.deadlineMs) {
-        console.warn(
-          `Sales sync: time budget reached for tenant ${tenantId} after ` +
-            `${metrics.ordersProcessed} orders; persisting progress and resuming next run (MOK-186).`
-        )
-        break
-      }
-
-      const orderedAt = order.created_at
-      if (sinceTimestamp && orderedAt && new Date(orderedAt) <= new Date(sinceTimestamp)) {
-        continue
-      }
-
-      const transactionResult = await insertSalesTransaction(
-        supabase,
-        tenantId,
-        order,
-        syncRun.id,
-        dryRun
-      )
-
-      if (!transactionResult) continue
-      if (!transactionResult.wasInserted && !dryRun) {
-        continue
-      }
-
-      metrics.ordersProcessed += 1
-      if (orderedAt) {
-        const orderedAtDate = new Date(orderedAt)
-        if (!latestOrderedAt || orderedAtDate > new Date(latestOrderedAt)) {
-          latestOrderedAt = orderedAt
-        }
-      }
-
-      const lineItemsPayload: Parameters<typeof insertTransactionItems>[3] = []
-
-      for (const [lineIndex, lineItem] of (order.line_items ?? []).entries()) {
-        const rawCatalogId = lineItem.catalog_object_id || lineItem.variation_id || null
-        const generatedCatalogId = rawCatalogId || lineItem.uid || `${order.id}-line-${lineIndex}`
-        const quantity = parseQuantity(lineItem.quantity)
-        const lineName = lineItem.name || 'Unnamed Item'
-        const inventoryItem = rawCatalogId ? inventoryMap.get(rawCatalogId) : undefined
-        const { impactType, reason } = mapImpactType(inventoryItem)
-
-        if (impactType === 'auto' && inventoryItem) {
-          metrics.autoDecrements += quantity
-          autoItemsForAdjustment.push({
-            inventory: inventoryItem,
-            quantity,
-            orderId: order.id,
-            lineName
-          })
-        } else if (impactType === 'manual') {
-          metrics.manualPending += quantity
-        } else {
-          metrics.ignoredLines += quantity
-        }
-
-        metrics.itemSummaries.push({
-          name: lineName,
-          quantity,
-          impact: impactType
-        })
-
-        lineItemsPayload.push({
-          inventory_item_id: inventoryItem?.id ?? null,
-          square_catalog_object_id: generatedCatalogId,
-          name: lineName,
-          quantity,
-          impact_type: impactType,
-          impact_reason: reason ?? (rawCatalogId ? undefined : 'No catalog object id'),
-          unit: lineItem.unit_price?.measurement_unit?.type,
-          metadata: {
-            original_catalog_object_id: rawCatalogId,
-            variation_id: lineItem.variation_id,
-            uid: lineItem.uid,
-            modifiers: (lineItem.modifiers ?? []).map(mod => ({
-              uid: mod.uid ?? null,
-              catalog_object_id: mod.catalog_object_id ?? null,
-              name: mod.name,
-              quantity: mod.quantity,
-              base_price_money: mod.base_price_money,
-              total_price_money: mod.total_price_money
-            })),
-            base_price_money: lineItem.base_price_money,
-            gross_sales_money: lineItem.gross_sales_money,
-            total_tax_money: lineItem.total_tax_money
-          }
-        })
-      }
-
-      await insertTransactionItems(
-        supabase,
-        tenantId,
-        transactionResult.id,
-        lineItemsPayload,
-        dryRun
-      )
-    }
-
-    await applyAutoDecrements(supabase, tenantId, autoItemsForAdjustment, dryRun)
-
-    metrics.lastOrderedAt = latestOrderedAt
+    const { metrics, latestOrderedAt } = await processSalesOrders(supabase, tenantId, orders, {
+      syncRunId: syncRun.id,
+      sinceTimestamp,
+      dryRun,
+      deadlineMs: opts.deadlineMs,
+    })
+    metrics.nextCursor = cursor ?? null
 
     await updateSyncRun(supabase, tenantId, syncRun.id, {
       status: 'success',
