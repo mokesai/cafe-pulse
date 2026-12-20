@@ -3,6 +3,7 @@ import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getCurrentTenantId } from '@/lib/tenant/context'
 import { formatApiError, apiError, unexpectedError } from '@/lib/api/errors'
+import { looksLikeSquareId } from '@/lib/square/inventory-links'
 
 // MOK-170: a free-form package_label distinguishes multiple supplier products that share the
 // same square_item_id + pack_size. Empty/whitespace collapses to NULL (the default packaging).
@@ -146,6 +147,26 @@ export async function GET(request: NextRequest) {
   }
 }
 
+// MOK-255: optional Square link chosen in the Admin UI picker. Returns undefined when the
+// caller sent neither field (leave the link alone), the validated pair, or an error message.
+function parseSquareLink(body: Record<string, unknown>):
+  | undefined
+  | { square_catalog_item_id: string | null; square_variation_id: string | null }
+  | { error: string } {
+  const { square_catalog_item_id: rawItem, square_variation_id: rawVariation } = body
+  if (rawItem === undefined && rawVariation === undefined) return undefined
+  const clean = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null)
+  const itemId = clean(rawItem)
+  const variationId = clean(rawVariation)
+  if ((itemId && !looksLikeSquareId(itemId)) || (variationId && !looksLikeSquareId(variationId))) {
+    return { error: 'Square item and variation ids must be Square catalog ids.' }
+  }
+  if (variationId && !itemId) {
+    return { error: 'A Square variation needs its Square item id too.' }
+  }
+  return { square_catalog_item_id: itemId, square_variation_id: variationId }
+}
+
 export async function POST(request: NextRequest) {
   try {
     // Verify admin authentication
@@ -192,6 +213,11 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    const squareLink = parseSquareLink(body)
+    if (squareLink && 'error' in squareLink) {
+      return apiError(squareLink.error)
+    }
+
     const finalSquareId =
       square_item_id && square_item_id.trim().length > 0
         ? square_item_id.trim()
@@ -225,6 +251,7 @@ export async function POST(request: NextRequest) {
         location: location || 'main',
         notes: notes || null,
         package_label: normalizePackageLabel(package_label),
+        ...(squareLink ?? {}),
         last_restocked_at: new Date().toISOString()
       })
       .select()
@@ -294,7 +321,8 @@ export async function PUT(request: NextRequest) {
       notes,
       pack_size,
       package_label,
-      package_cost
+      package_cost,
+      apply_square_link_to_pack_pair
     } = body
 
     if (!id) {
@@ -304,12 +332,19 @@ export async function PUT(request: NextRequest) {
     const supabase = createServiceClient()
     const tenantId = await getCurrentTenantId()
 
-    // Load current values for change tracking (unit_cost, pack_size)
+    const squareLink = parseSquareLink(body)
+    if (squareLink && 'error' in squareLink) {
+      return apiError(squareLink.error)
+    }
+
+    // Load current values for change tracking (unit_cost, pack_size). Scoped to the
+    // caller's tenant: another tenant's row id is "not found" (MOK-255).
     const { data: existing, error: existingError } = await supabase
       .from('inventory_items')
-      .select('unit_cost, pack_size')
+      .select('unit_cost, pack_size, square_item_id')
       .eq('id', id)
-      .single()
+      .eq('tenant_id', tenantId)
+      .maybeSingle()
 
     if (existingError || !existing) {
       return apiError(
@@ -346,6 +381,17 @@ export async function PUT(request: NextRequest) {
       const trimmed = typeof square_item_id === 'string' ? square_item_id.trim() : ''
       updateData.square_item_id = trimmed || null
     }
+    // MOK-255: a link chosen in the picker is saved as-is. A hand-typed Square id
+    // with no link clears the old link so the next catalog sync links it again.
+    if (squareLink) {
+      Object.assign(updateData, squareLink)
+    } else if (
+      updateData.square_item_id !== undefined &&
+      updateData.square_item_id !== existing.square_item_id
+    ) {
+      updateData.square_catalog_item_id = null
+      updateData.square_variation_id = null
+    }
     if (is_ingredient !== undefined) updateData.is_ingredient = is_ingredient
     if (item_type !== undefined) updateData.item_type = item_type
     if (auto_decrement !== undefined) updateData.auto_decrement = auto_decrement
@@ -359,6 +405,7 @@ export async function PUT(request: NextRequest) {
       .from('inventory_items')
       .update(updateData)
       .eq('id', id)
+      .eq('tenant_id', tenantId)
       .select()
       .single()
 
@@ -389,11 +436,48 @@ export async function PUT(request: NextRequest) {
         })
     }
 
+    // MOK-255: pack-pair rows share one Square product. When asked, give the row's
+    // pack-pair siblings (same tenant, same previous square_item_id) the same link,
+    // so the pair stays together.
+    let packPairRowsUpdated = 0
+    if (squareLink && apply_square_link_to_pack_pair === true && existing.square_item_id) {
+      const siblingUpdate: Record<string, unknown> = { ...squareLink }
+      if (updateData.square_item_id) siblingUpdate.square_item_id = updateData.square_item_id
+      const { data: siblings, error: siblingError } = await supabase
+        .from('inventory_items')
+        .update(siblingUpdate)
+        .eq('tenant_id', tenantId)
+        .eq('square_item_id', existing.square_item_id)
+        .neq('id', id)
+        .select('id')
+      if (siblingError) {
+        if (siblingError.code === '23505') {
+          return apiError(DUPLICATE_PACKAGE_MESSAGE, 409, 'DUPLICATE_PACKAGE')
+        }
+        return formatApiError('update pack-pair rows', siblingError)
+      }
+      packPairRowsUpdated = siblings?.length ?? 0
+    }
+
+    if (squareLink) {
+      console.log(JSON.stringify({
+        tag: 'audit',
+        action: 'inventory.square_link.set',
+        tenant_id: tenantId,
+        actor_id: authResult.userId,
+        inventory_item_id: id,
+        square_catalog_item_id: squareLink.square_catalog_item_id,
+        square_variation_id: squareLink.square_variation_id,
+        pack_pair_rows_updated: packPairRowsUpdated,
+      }))
+    }
+
     console.log('✅ Successfully updated inventory item:', id)
 
     return NextResponse.json({
       success: true,
       item: updatedItem,
+      packPairRowsUpdated,
       message: 'Inventory item updated successfully'
     })
 
