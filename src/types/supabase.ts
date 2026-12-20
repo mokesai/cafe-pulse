@@ -2576,6 +2576,7 @@ export type Database = {
           previous_stock: number
           quantity_change: number
           reference_id: string | null
+          sales_transaction_item_id: string | null
           tenant_id: string
           unit_cost: number | null
         }
@@ -2590,6 +2591,7 @@ export type Database = {
           previous_stock: number
           quantity_change: number
           reference_id?: string | null
+          sales_transaction_item_id?: string | null
           tenant_id?: string
           unit_cost?: number | null
         }
@@ -2604,6 +2606,7 @@ export type Database = {
           previous_stock?: number
           quantity_change?: number
           reference_id?: string | null
+          sales_transaction_item_id?: string | null
           tenant_id?: string
           unit_cost?: number | null
         }
