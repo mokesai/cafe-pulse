@@ -167,6 +167,28 @@ function parseSquareLink(body: Record<string, unknown>):
   return { square_catalog_item_id: itemId, square_variation_id: variationId }
 }
 
+// MOK-179: optional container size (750 ml per bottle). Undefined = leave alone; both empty
+// clears it; otherwise a positive amount and a unit.
+const CONTENT_UNITS = ['lb', 'oz', 'gallon', 'liter', 'ml']
+function parseContentSize(body: Record<string, unknown>):
+  | undefined
+  | { content_qty: number | null; content_unit: string | null }
+  | { error: string } {
+  const { content_qty: rawQty, content_unit: rawUnit } = body
+  if (rawQty === undefined && rawUnit === undefined) return undefined
+  const emptyQty = rawQty === null || rawQty === '' || rawQty === undefined
+  const unit = typeof rawUnit === 'string' && rawUnit.trim() !== '' ? rawUnit.trim().toLowerCase() : null
+  if (emptyQty && !unit) return { content_qty: null, content_unit: null }
+  const qty = Number(rawQty)
+  if (emptyQty || !Number.isFinite(qty) || qty <= 0) {
+    return { error: 'Container size must be a number greater than zero.' }
+  }
+  if (!unit || !CONTENT_UNITS.includes(unit)) {
+    return { error: 'Container size unit must be lb, oz, gallon, liter or ml.' }
+  }
+  return { content_qty: qty, content_unit: unit }
+}
+
 export async function POST(request: NextRequest) {
   try {
     // Verify admin authentication
@@ -217,6 +239,10 @@ export async function POST(request: NextRequest) {
     if (squareLink && 'error' in squareLink) {
       return apiError(squareLink.error)
     }
+    const contentSize = parseContentSize(body)
+    if (contentSize && 'error' in contentSize) {
+      return apiError(contentSize.error)
+    }
 
     const finalSquareId =
       square_item_id && square_item_id.trim().length > 0
@@ -252,6 +278,7 @@ export async function POST(request: NextRequest) {
         notes: notes || null,
         package_label: normalizePackageLabel(package_label),
         ...(squareLink ?? {}),
+        ...(contentSize ?? {}),
         last_restocked_at: new Date().toISOString()
       })
       .select()
@@ -336,6 +363,10 @@ export async function PUT(request: NextRequest) {
     if (squareLink && 'error' in squareLink) {
       return apiError(squareLink.error)
     }
+    const contentSize = parseContentSize(body)
+    if (contentSize && 'error' in contentSize) {
+      return apiError(contentSize.error)
+    }
 
     // Load current values for change tracking (unit_cost, pack_size). Scoped to the
     // caller's tenant: another tenant's row id is "not found" (MOK-255).
@@ -399,6 +430,7 @@ export async function PUT(request: NextRequest) {
     if (location !== undefined) updateData.location = location
     if (notes !== undefined) updateData.notes = notes || null
     if (package_label !== undefined) updateData.package_label = normalizePackageLabel(package_label)
+    if (contentSize) Object.assign(updateData, contentSize)
 
     // Update inventory item
     const { data: updatedItem, error } = await supabase

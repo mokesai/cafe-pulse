@@ -133,6 +133,8 @@ export async function createTenantForTest(prefix = 'itest'): Promise<TestTenant>
 // the tree. CASCADE-linked descendants drop automatically when their parent is
 // deleted (e.g., invoice_items when invoices is cleared).
 const TENANT_CHILD_TABLES = [
+  // MOK-179: sale-line stock movements reference sales_transaction_items and inventory_items
+  'stock_movements',
   // COGS leaves reference inventory_items with RESTRICT — must precede it
   'cogs_product_recipe_lines',
   'cogs_modifier_option_recipe_lines',

@@ -27,6 +27,8 @@ interface InventoryItem {
   notes?: string
   package_label?: string | null
   package_cost?: number | null
+  content_qty?: number | string | null
+  content_unit?: string | null
 }
 
 interface Supplier {
@@ -108,7 +110,9 @@ export default function InventoryEditModal({ item, suppliers, isOpen, onClose }:
         item_type: item.item_type || (item.is_ingredient ? 'ingredient' : 'prepackaged'),
         auto_decrement: item.auto_decrement ?? false,
         square_item_id: item.square_item_id || '',
-        package_label: item.package_label ?? ''
+        package_label: item.package_label ?? '',
+        content_qty: item.content_qty ?? '',
+        content_unit: item.content_unit ?? ''
       })
       setPackPrice(initialPackPrice.toString())
       loadCostHistory(item.id)
@@ -535,6 +539,39 @@ export default function InventoryEditModal({ item, suppliers, isOpen, onClose }:
             />
             <p className="text-xs text-gray-500 mt-1">
               Distinguishes two products from the same supplier that share a Square item ID and pack size.
+            </p>
+          </div>
+
+          {/* Container size — MOK-179: lets recipes in oz/ml come off stock counted in bottles */}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-2">
+              Size per {formData.unit_type === 'each' || !formData.unit_type ? 'unit' : formData.unit_type}
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={formData.content_qty ?? ''}
+                onChange={(e) => setFormData(prev => ({ ...prev, content_qty: e.target.value }))}
+                className="w-1/2 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent"
+                placeholder="e.g., 750"
+              />
+              <select
+                value={formData.content_unit ?? ''}
+                onChange={(e) => setFormData(prev => ({ ...prev, content_unit: e.target.value }))}
+                className="w-1/2 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent"
+              >
+                <option value="">No size</option>
+                <option value="ml">ml</option>
+                <option value="liter">liter</option>
+                <option value="oz">oz</option>
+                <option value="gallon">gallon</option>
+                <option value="lb">lb</option>
+              </select>
+            </div>
+            <p className="text-xs text-gray-500 mt-1">
+              What one counted unit holds, e.g. 750 ml for a syrup bottle or 32 oz for a carton. Recipes that use oz or ml then deduct part of a bottle.
             </p>
           </div>
 

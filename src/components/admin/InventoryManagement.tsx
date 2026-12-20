@@ -54,6 +54,8 @@ interface InventoryItem {
   location: string
   notes?: string
   package_label?: string | null
+  content_qty?: number | null
+  content_unit?: string | null
   last_restocked_at?: string
   created_at: string
   updated_at: string
