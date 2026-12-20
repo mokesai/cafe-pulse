@@ -53,6 +53,26 @@ describe('recipe resolver (MOK-179)', () => {
     expect(convertQty(1, 'each', 'oz')).toBeNull()
   })
 
+  it('treats oz as fluid ounces against volume units (128 to the gallon)', () => {
+    expect(convertQty(128, 'oz', 'gallon')).toBeCloseTo(1, 10)
+    expect(convertQty(1, 'gallon', 'oz')).toBeCloseTo(128, 10)
+    expect(convertQty(1, 'oz', 'ml')).toBeCloseTo(29.5735, 4)
+    expect(convertQty(2, 'lb', 'oz')).toBe(32) // still a weight ounce against lb
+  })
+
+  it('10 grande lattes at 8.5 oz take 5 gallons of milk down to 4.336', () => {
+    const d = data({
+      linesByRecipeId: new Map([['r-new', [{ inventory_item_id: 'milk', qty: 8.5, unit: 'oz', loss_pct: 0 }]]]),
+    })
+    d.inventoryById.set('milk', inv('milk', { unit_type: 'gallon', unit_cost: 4 }))
+    const r = resolveSaleLine(d, { sellableKey: 'VAR_LATTE', soldQty: 10, modifiers: [], at })
+    expect(r.unitConversionIssues).toBe(0)
+    const moves = buildDepletionMovements(d, r.ingredients, { salesTransactionItemId: 'l', orderId: 'o', lineName: 'Latte' })
+    expect(moves).toHaveLength(1)
+    expect(moves[0].quantity).toBeCloseTo(0.6641, 4) // 85 / 128
+    expect(5 - moves[0].quantity).toBeCloseTo(4.336, 3)
+  })
+
   it('picks the recipe in effect at the sale time', () => {
     const list = data().recipesByProduct.get('p-latte')
     expect(resolveEffective(list, new Date('2026-03-01T00:00:00Z'))?.id).toBe('r-old')

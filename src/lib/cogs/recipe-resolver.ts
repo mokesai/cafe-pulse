@@ -19,6 +19,18 @@ export function toUnit(value: unknown): Unit | null {
   return null
 }
 
+const ML_PER: Record<'gallon' | 'liter' | 'ml' | 'fl_oz', number> = {
+  gallon: 3785.411784,
+  liter: 1000,
+  ml: 1,
+  fl_oz: 29.5735295625, // US fluid ounce; 128 to the gallon
+}
+
+/**
+ * Convert between recipe and stock units. "oz" is a weight ounce against lb, and a US fluid
+ * ounce against a volume unit (gallon, liter, ml): a latte recipe's "8 oz milk" comes off
+ * milk stocked in gallons. Returns null when the units can't be converted (each vs oz).
+ */
 export function convertQty(qty: number, from: Unit, to: Unit): number | null {
   if (!Number.isFinite(qty)) return null
   if (from === to) return qty
@@ -27,18 +39,11 @@ export function convertQty(qty: number, from: Unit, to: Unit): number | null {
   if (from === 'lb' && to === 'oz') return qty * 16
   if (from === 'oz' && to === 'lb') return qty / 16
 
-  // Volume (base = ml)
-  const toMl: Record<Unit, number | null> = {
-    each: null,
-    lb: null,
-    oz: null,
-    gallon: 3785.411784,
-    liter: 1000,
-    ml: 1,
-  }
-  const fromFactor = toMl[from]
-  const toFactor = toMl[to]
-  if (fromFactor && toFactor) {
+  // Volume (base = ml); oz here means fluid ounces
+  const volume = (u: Unit) => (u === 'oz' ? ML_PER.fl_oz : u === 'gallon' || u === 'liter' || u === 'ml' ? ML_PER[u] : null)
+  const fromFactor = volume(from)
+  const toFactor = volume(to)
+  if (fromFactor && toFactor && (from !== 'oz' || to !== 'oz')) {
     return (qty * fromFactor) / toFactor
   }
 
