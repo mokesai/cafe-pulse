@@ -66,7 +66,7 @@ export interface RunSalesSyncOptions {
 
 export type RunSalesSyncResult =
   | { ok: true; runId: string; metrics: SyncMetrics }
-  | { ok: false; skipped: 'not_configured' }
+  | { ok: false; skipped: 'not_configured' | 'location_owned_by_other_tenant' }
   | { ok: false; error: string }
 
 const SQUARE_VERSION = '2024-12-18'
@@ -578,6 +578,13 @@ export async function processSalesOrders(
       continue
     }
 
+    // The watermark moves past every order this run reads, recorded now or already recorded
+    // (MOK-258). Advancing only on newly recorded orders left a run stuck re-reading the same
+    // already-recorded batch forever, never reaching new orders.
+    if (orderedAt && (!latestOrderedAt || new Date(orderedAt) > new Date(latestOrderedAt))) {
+      latestOrderedAt = orderedAt
+    }
+
     const transactionResult = await insertSalesTransaction(supabase, tenantId, order, opts.syncRunId, dryRun)
 
     if (!transactionResult) continue
@@ -586,12 +593,6 @@ export async function processSalesOrders(
     }
 
     metrics.ordersProcessed += 1
-    if (orderedAt) {
-      const orderedAtDate = new Date(orderedAt)
-      if (!latestOrderedAt || orderedAtDate > new Date(latestOrderedAt)) {
-        latestOrderedAt = orderedAt
-      }
-    }
 
     const saleAt = orderedAt ? new Date(orderedAt) : new Date()
     const lineItemsPayload: Parameters<typeof insertTransactionItems>[3] = []
@@ -718,6 +719,25 @@ export async function processSalesOrders(
 }
 
 /**
+ * True when another active tenant has claimed this Square location (tenants.square_location_id)
+ * and this tenant has not. A tenant that claims the location itself always syncs it.
+ */
+export async function locationOwnedByAnotherTenant(
+  supabase: SupabaseClient,
+  tenantId: string,
+  locationId: string,
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('tenants')
+    .select('id')
+    .eq('square_location_id', locationId)
+    .eq('is_active', true)
+  if (error) throw new Error(`Failed to check Square location owner: ${error.message}`)
+  const owners = (data ?? []).map(t => t.id as string)
+  return owners.length > 0 && !owners.includes(tenantId)
+}
+
+/**
  * Run a Square sales sync for one tenant. Loads the tenant's Square config itself and returns a
  * structured result instead of an HTTP response, so it can be called from API routes, the
  * invoice-confirm flow, and the scheduled cron. Returns `{ ok: false, skipped: 'not_configured' }`
@@ -739,6 +759,17 @@ export async function runSalesSync(
   }
   if (!squareConfig || !squareConfig.accessToken || !squareConfig.locationId) {
     return { ok: false, skipped: 'not_configured' }
+  }
+
+  // A tenant must not sync a Square location another tenant owns (MOK-258). The default tenant
+  // falls back to the deployment's env credentials (MOK-257); in production those belong to a
+  // real cafe's tenant, so the default tenant was recording that cafe's orders under itself.
+  if (await locationOwnedByAnotherTenant(supabase, tenantId, squareConfig.locationId)) {
+    console.warn(
+      `Sales sync: skipping tenant ${tenantId}; Square location ${squareConfig.locationId} ` +
+        'belongs to another tenant (MOK-258).'
+    )
+    return { ok: false, skipped: 'location_owned_by_other_tenant' }
   }
 
   const dryRun = Boolean(opts.dryRun)
