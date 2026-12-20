@@ -17,6 +17,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getCurrentTenantId } from '@/lib/tenant/context'
+import { recipeIngredientRows } from '@/lib/cogs/ingredient-candidates'
 
 export const dynamic = 'force-dynamic'
 
@@ -132,8 +133,7 @@ export async function GET(request: NextRequest) {
     const soldCovered = covered.reduce((s, p) => s + p.sold_90d, 0)
     const pct = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 1000) / 10 : null)
 
-    const ingredients = inventory
-      .filter(i => (Number(i.pack_size) || 1) === 1 && i.item_type !== 'prepared')
+    const ingredients = recipeIngredientRows(inventory)
       .map(i => ({
         id: i.id,
         item_name: i.item_name,

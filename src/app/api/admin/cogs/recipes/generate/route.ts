@@ -21,6 +21,7 @@ import {
   type SquareProductInput,
   type InventoryItemCandidate,
 } from '@/lib/cogs/ai-recipe-service'
+import { recipeIngredientRows } from '@/lib/cogs/ingredient-candidates'
 
 function isStringArray(val: unknown): val is string[] {
   return Array.isArray(val) && val.every(v => typeof v === 'string')
@@ -95,10 +96,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, data: [], generated_count: 0, skipped })
     }
 
-    // Ingredient candidates: live rows only, single rows only (pack rows are the same stock).
+    // Ingredient candidates: live rows; a pack row only when it has no single row.
     const { data: inventoryItems, error: inventoryError } = await supabase
       .from('inventory_items')
-      .select('id, item_name, unit_type, unit_cost, is_ingredient, item_type, pack_size, content_qty, content_unit')
+      .select('id, item_name, unit_type, unit_cost, is_ingredient, item_type, pack_size, square_item_id, square_variation_id, content_qty, content_unit')
       .eq('tenant_id', tenantId)
       .is('deleted_at', null)
       .order('item_name', { ascending: true })
@@ -107,8 +108,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: inventoryError.message }, { status: 500 })
     }
 
-    const candidates: InventoryItemCandidate[] = (inventoryItems ?? [])
-      .filter(item => (Number(item.pack_size) || 1) === 1 && item.item_type !== 'prepared')
+    const candidates: InventoryItemCandidate[] = recipeIngredientRows(inventoryItems ?? [])
       .map(item => ({
         id: item.id as string,
         item_name: item.item_name as string,
