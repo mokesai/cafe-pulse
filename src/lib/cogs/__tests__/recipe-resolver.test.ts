@@ -5,12 +5,16 @@ import {
   convertQty,
   resolveEffective,
   resolveSaleLine,
+  toStockQty,
   type InventoryInfo,
   type RecipeData,
 } from '../recipe-resolver'
 
 function inv(id: string, over: Partial<InventoryInfo> = {}): InventoryInfo {
-  return { id, unit_cost: 1, unit_type: 'each', pack_size: 1, square_item_id: null, square_variation_id: null, ...over }
+  return {
+    id, unit_cost: 1, unit_type: 'each', pack_size: 1, square_item_id: null, square_variation_id: null,
+    content_qty: null, content_unit: null, ...over,
+  }
 }
 
 function data(over: Partial<RecipeData> = {}): RecipeData {
@@ -122,6 +126,38 @@ describe('recipe resolver (MOK-179)', () => {
     const r = resolveSaleLine(d, { sellableKey: 'VAR_LATTE', soldQty: 1, modifiers: [], at })
     expect(r.unitConversionIssues).toBe(1)
     expect(r.ingredients.some(i => i.inventory_item_id === 'cup')).toBe(false)
+  })
+})
+
+describe('container sizes (MOK-179)', () => {
+  const vanillaData = () => {
+    const d = data({
+      linesByRecipeId: new Map([['r-new', [{ inventory_item_id: 'vanilla', qty: 0.75, unit: 'oz', loss_pct: 0 }]]]), // 3 pumps x 1/4 oz
+    })
+    d.inventoryById.set('vanilla', inv('vanilla', { unit_type: 'each', unit_cost: 6.45, content_qty: 750, content_unit: 'ml' }))
+    return d
+  }
+
+  it('3 pumps of vanilla (0.75 oz) take two 750 ml bottles down to 1.970', () => {
+    const d = vanillaData()
+    const r = resolveSaleLine(d, { sellableKey: 'VAR_LATTE', soldQty: 1, modifiers: [], at })
+    expect(r.unitConversionIssues).toBe(0)
+    const [move] = buildDepletionMovements(d, r.ingredients, { salesTransactionItemId: 'l', orderId: 'o', lineName: 'Vanilla latte' })
+    expect(move.quantity).toBeCloseTo(0.0296, 4) // 22.18 ml / 750 ml
+    expect(2 - move.quantity).toBeCloseTo(1.970, 3)
+    expect(move.quantity * 6.45).toBeCloseTo(0.19, 2) // about 19 cents of syrup
+  })
+
+  it('still refuses oz from a bottle with no size set', () => {
+    const d = vanillaData()
+    d.inventoryById.set('vanilla', inv('vanilla', { unit_type: 'each' }))
+    const r = resolveSaleLine(d, { sellableKey: 'VAR_LATTE', soldQty: 1, modifiers: [], at })
+    expect(r.unitConversionIssues).toBe(1)
+    expect(r.ingredients).toEqual([])
+  })
+
+  it('a recipe in "each" still takes whole units from a sized item', () => {
+    expect(toStockQty(1, 'each', inv('x', { content_qty: 32, content_unit: 'oz' }))).toBe(1)
   })
 })
 

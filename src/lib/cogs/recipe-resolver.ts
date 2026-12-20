@@ -184,6 +184,28 @@ export type InventoryInfo = {
   pack_size: number
   square_item_id: string | null
   square_variation_id: string | null
+  /** What one stock unit holds (750 ml per bottle). Null when not set. */
+  content_qty: number | null
+  content_unit: Unit | null
+}
+
+/**
+ * Convert a recipe amount into the item's stock unit. Direct conversion first (oz to gallon);
+ * when stock is counted per container ("each") and the item has a content size, convert to the
+ * content unit and divide by the size: 0.75 oz from 750 ml bottles is 0.0296 of a bottle.
+ */
+export function toStockQty(qty: number, recipeUnit: Unit, inv: InventoryInfo): number | null {
+  if (!inv.unit_type) return null
+  const direct = convertQty(qty, recipeUnit, inv.unit_type)
+  if (direct !== null) return direct
+  if (inv.content_qty && inv.content_qty > 0 && inv.content_unit) {
+    const inContentUnit = convertQty(qty, recipeUnit, inv.content_unit)
+    if (inContentUnit === null) return null
+    const containers = inContentUnit / inv.content_qty
+    // Stock counted in containers ("each"); otherwise the container is itself in a convertible unit.
+    return inv.unit_type === 'each' ? containers : null
+  }
+  return null
 }
 
 export type RecipeData = {
@@ -376,7 +398,7 @@ export async function loadRecipeData(supabase: SupabaseClient, tenantId: string)
 
   const { data: inventory, error: inventoryError } = await supabase
     .from('inventory_items')
-    .select('id, unit_cost, unit_type, pack_size, square_item_id, square_variation_id')
+    .select('id, unit_cost, unit_type, pack_size, square_item_id, square_variation_id, content_qty, content_unit')
     .eq('tenant_id', tenantId)
   if (inventoryError) throw new Error(inventoryError.message)
 
@@ -389,6 +411,8 @@ export async function loadRecipeData(supabase: SupabaseClient, tenantId: string)
       pack_size: Number(r.pack_size) || 1,
       square_item_id: r.square_item_id ?? null,
       square_variation_id: r.square_variation_id ?? null,
+      content_qty: r.content_qty !== null && r.content_qty !== undefined ? Number(r.content_qty) : null,
+      content_unit: toUnit(r.content_unit),
     })
   }
 
@@ -465,7 +489,7 @@ export function resolveSaleLine(
     const rawQty = Number(line.qty ?? 0)
     if (!Number.isFinite(rawQty) || rawQty <= 0) return
     const withLoss = rawQty * (1 + Number(line.loss_pct ?? 0) / 100)
-    const qtyInInvUnit = convertQty(withLoss * scale, recipeUnit, inv.unit_type)
+    const qtyInInvUnit = toStockQty(withLoss * scale, recipeUnit, inv)
     if (qtyInInvUnit === null) {
       result.unitConversionIssues += 1
       return
