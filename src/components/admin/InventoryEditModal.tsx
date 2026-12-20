@@ -5,10 +5,13 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { X, Save } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { CostCalculator } from './CostCalculator'
+import { SQUARE_LINK_LABELS, squareLinkStatus } from '@/lib/inventory/square-link-status'
 
 interface InventoryItem {
   id: string
   square_item_id: string
+  square_catalog_item_id?: string | null
+  square_variation_id?: string | null
   item_name: string
   current_stock: number
   minimum_threshold: number
@@ -47,6 +50,7 @@ interface CostHistoryEntry {
 }
 
 interface SquareSearchResult {
+  itemId: string
   variationId: string
   itemName: string
   variationName?: string
@@ -70,6 +74,12 @@ export default function InventoryEditModal({ item, suppliers, isOpen, onClose }:
   const [squareResults, setSquareResults] = useState<SquareSearchResult[]>([])
   const [squareSearchLoading, setSquareSearchLoading] = useState(false)
   const [squareSearchError, setSquareSearchError] = useState<string | null>(null)
+  // MOK-255: pack-pair rows that share this row's Square id, and whether a new
+  // Square link should be copied to them.
+  const [packPairRows, setPackPairRows] = useState<{ id: string; item_name: string; pack_size?: number }[]>([])
+  const [applyLinkToPackPair, setApplyLinkToPackPair] = useState(true)
+  // MOK-255: the Square item + variation picked in lookup, saved with the form
+  const [pickedLink, setPickedLink] = useState<{ itemId: string; variationId: string } | null>(null)
   const queryClient = useQueryClient()
 
   useEffect(() => {
@@ -102,6 +112,9 @@ export default function InventoryEditModal({ item, suppliers, isOpen, onClose }:
       })
       setPackPrice(initialPackPrice.toString())
       loadCostHistory(item.id)
+      loadPackPairRows(item.id)
+      setApplyLinkToPackPair(true)
+      setPickedLink(null)
     }
   }, [item, isOpen])
 
@@ -115,6 +128,17 @@ export default function InventoryEditModal({ item, suppliers, isOpen, onClose }:
     }
   }
 
+  const loadPackPairRows = async (itemId: string) => {
+    try {
+      const res = await fetch(`/api/admin/inventory?siblings_of=${encodeURIComponent(itemId)}`)
+      const json = await res.json()
+      setPackPairRows(json.success ? json.items || [] : [])
+    } catch (err) {
+      console.error('Failed to load pack-pair rows', err)
+      setPackPairRows([])
+    }
+  }
+
   const updateItemMutation = useMutation({
     mutationFn: async (data: Partial<InventoryItem>) => {
       const response = await fetch(`/api/admin/inventory`, {
@@ -123,6 +147,14 @@ export default function InventoryEditModal({ item, suppliers, isOpen, onClose }:
         body: JSON.stringify({
           id: item?.id,
           ...data,
+          // MOK-255: a picked Square link, copied to the pack-pair rows when asked
+          ...(pickedLink
+            ? {
+                square_catalog_item_id: pickedLink.itemId,
+                square_variation_id: pickedLink.variationId,
+                apply_square_link_to_pack_pair: packPairRows.length > 0 && applyLinkToPackPair,
+              }
+            : {}),
           // MOK-171: the Pack Cost field is canonical for pack rows; send it so the entered
           // value is persisted and unit_cost is derived server-side (no rounding drift).
           package_cost: Number(packPrice) > 0 ? Number(parseFloat(packPrice).toFixed(4)) : undefined,
@@ -136,8 +168,12 @@ export default function InventoryEditModal({ item, suppliers, isOpen, onClose }:
 
       return response.json()
     },
-    onSuccess: () => {
-      toast.success('Item updated successfully')
+    onSuccess: (json: { packPairRowsUpdated?: number }) => {
+      toast.success(
+        json?.packPairRowsUpdated
+          ? `Item updated; Square link copied to ${json.packPairRowsUpdated} pack-pair row(s)`
+          : 'Item updated successfully'
+      )
       queryClient.invalidateQueries({ queryKey: ['admin-inventory'] })
       onClose()
     },
@@ -181,11 +217,28 @@ export default function InventoryEditModal({ item, suppliers, isOpen, onClose }:
 
   if (!isOpen || !item) return null
 
+  // A hand-typed Square id drops the picked link; the server clears the stored link
+  // when the id changes, and the next catalog sync links it again.
   const handleSquareIdChange = (value: string) => {
-    setFormData(prev => ({
-      ...prev,
-      square_item_id: value.trim()
-    }))
+    setFormData(prev => ({ ...prev, square_item_id: value.trim() }))
+    setPickedLink(null)
+  }
+
+  const squareIdUnchanged = (formData.square_item_id ?? '') === (item.square_item_id ?? '')
+  const linkState = squareLinkStatus(
+    pickedLink
+      ? { square_catalog_item_id: pickedLink.itemId, square_variation_id: pickedLink.variationId }
+      : {
+          square_item_id: formData.square_item_id ?? item.square_item_id,
+          square_catalog_item_id: squareIdUnchanged ? item.square_catalog_item_id : null,
+          square_variation_id: squareIdUnchanged ? item.square_variation_id : null,
+        }
+  )
+  const linkStateStyles: Record<typeof linkState, string> = {
+    linked: 'border-green-200 bg-green-50 text-green-800',
+    needs_variation: 'border-amber-200 bg-amber-50 text-amber-800',
+    needs_link: 'border-red-200 bg-red-50 text-red-800',
+    not_in_square: 'border-gray-200 bg-gray-50 text-gray-700',
   }
 
   const handleSquareLookup = async () => {
@@ -213,14 +266,16 @@ export default function InventoryEditModal({ item, suppliers, isOpen, onClose }:
     }
   }
 
+  // MOK-255: picking a result links the row to that Square item and variation.
   const handleSelectSquareResult = (result: SquareSearchResult) => {
     setFormData(prev => ({
       ...prev,
       square_item_id: result.variationId,
       item_name: prev.item_name || result.itemName
     }))
+    setPickedLink({ itemId: result.itemId, variationId: result.variationId })
     setSquareResults([])
-    toast.success('Linked Square catalog item')
+    toast.success(`Picked ${result.itemName}${result.variationName ? ` – ${result.variationName}` : ''}; save to apply`)
   }
 
   return (
@@ -309,8 +364,31 @@ export default function InventoryEditModal({ item, suppliers, isOpen, onClose }:
               placeholder="Optional – link to Square catalog item"
             />
             <p className="text-xs text-gray-500 mt-1">
-              Use lookup to search your Square catalog by item name or variation.
+              Use lookup to search your Square catalog and pick the variation this row stocks.
             </p>
+            <div className={`mt-2 rounded-md border px-3 py-2 text-xs ${linkStateStyles[linkState]}`}>
+              <p className="font-medium">{SQUARE_LINK_LABELS[linkState]}</p>
+              {linkState === 'needs_variation' && (
+                <p>The Square item has several variations. Use lookup and pick the one this row stocks.</p>
+              )}
+              {linkState === 'needs_link' && (
+                <p>This Square id is no longer in your Square catalog. Use lookup to pick the current item.</p>
+              )}
+            </div>
+            {packPairRows.length > 0 && pickedLink && (
+              <label className="mt-2 flex items-start gap-2 text-xs text-gray-700">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4"
+                  checked={applyLinkToPackPair}
+                  onChange={(e) => setApplyLinkToPackPair(e.target.checked)}
+                />
+                <span>
+                  Also link the {packPairRows.length} pack-pair row(s) that share this Square item:{' '}
+                  {packPairRows.map((r) => `${r.item_name}${r.pack_size && r.pack_size > 1 ? ` (pack ${r.pack_size})` : ''}`).join(', ')}
+                </span>
+              </label>
+            )}
             {squareSearchError && (
               <p className="mt-1 text-sm text-red-600">{squareSearchError}</p>
             )}
@@ -318,7 +396,7 @@ export default function InventoryEditModal({ item, suppliers, isOpen, onClose }:
               <div className="mt-3 rounded-lg border border-indigo-100 bg-indigo-50/70 text-sm text-gray-900">
                 {squareResults.map((result) => (
                   <button
-                    key={result.variationId}
+                    key={`${result.itemId}-${result.variationId}`}
                     type="button"
                     onClick={() => handleSelectSquareResult(result)}
                     className="flex w-full items-center justify-between border-b border-indigo-100 px-4 py-2 text-left last:border-b-0 hover:bg-indigo-100"

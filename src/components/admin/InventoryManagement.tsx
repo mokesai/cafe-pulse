@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { Button } from '@/components/ui'
 import toast from 'react-hot-toast'
+import { squareLinkStatus } from '@/lib/inventory/square-link-status'
 import { 
   Package, 
   AlertTriangle, 
@@ -34,6 +35,8 @@ import InventorySettings from './InventorySettings'
 interface InventoryItem {
   id: string
   square_item_id: string
+  square_catalog_item_id?: string | null
+  square_variation_id?: string | null
   item_name: string
   current_stock: number
   minimum_threshold: number
@@ -73,7 +76,7 @@ const InventoryManagement = () => {
   const [searchQuery, setSearchQuery] = useState('')
   const [stockFilter, setStockFilter] = useState('all') // all, low, critical, out_of_stock
   const [supplierFilter, setSupplierFilter] = useState('all') // all, or supplier_id
-  const [squareMatchFilter, setSquareMatchFilter] = useState('all') // all, matched, unmatched
+  const [squareMatchFilter, setSquareMatchFilter] = useState('all') // all, linked, needs_link, not_in_square (MOK-255)
   const [showArchived, setShowArchived] = useState(false)
   
   // Modal states
@@ -347,11 +350,14 @@ const InventoryManagement = () => {
 
     const matchesSupplierFilter = supplierFilter === 'all' || item.supplier_id === supplierFilter
     const matchesSquareFilter = (() => {
+      const status = squareLinkStatus(item)
       switch (squareMatchFilter) {
-        case 'matched':
-          return Boolean(item.square_item_id)
-        case 'unmatched':
-          return !item.square_item_id
+        case 'linked':
+          return status === 'linked'
+        case 'needs_link':
+          return status === 'needs_link' || status === 'needs_variation'
+        case 'not_in_square':
+          return status === 'not_in_square'
         default:
           return true
       }
@@ -611,8 +617,9 @@ const InventoryManagement = () => {
                     className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent appearance-none"
                   >
                     <option value="all">All Square Links</option>
-                    <option value="matched">Matched to Square</option>
-                    <option value="unmatched">Not Matched</option>
+                    <option value="linked">Linked to Square</option>
+                    <option value="needs_link">Needs a Square link</option>
+                    <option value="not_in_square">Not a Square item</option>
                   </select>
                   <Filter className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-4 h-4 pointer-events-none" />
                 </div>
