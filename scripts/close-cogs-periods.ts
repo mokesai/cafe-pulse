@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * MOK-82 (SIM-6): Create and Close COGS Periods for February & March
+ * MOK-82 (SIM-6): Create and close COGS periods for the simulated months
  *
  * Steps for each month:
  *   1. Create cogs_periods row (open)
@@ -15,13 +15,14 @@
  *
  * Usage:
  *   SIMULATION_MODE=true npx tsx scripts/close-cogs-periods.ts --dry-run
- *   SIMULATION_MODE=true npx tsx scripts/close-cogs-periods.ts
+ *   SIMULATION_MODE=true npx tsx scripts/close-cogs-periods.ts [--tenant bigcafe] [--start-date ..] [--end-date ..]
+ *
+ * Closes each calendar month that lies entirely inside the simulated range (default: the 90 days
+ * up to yesterday); a partial month at either end is left alone. Refuses production.
  */
 
-import { createClient, SupabaseClient } from '@supabase/supabase-js'
-import dotenv from 'dotenv'
-
-dotenv.config({ path: '.env.local' })
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { devServiceClient, resolveTenant, simRange, wholeMonthsIn } from './sim-script-env'
 
 // ─── Safety Gate ────────────────────────────────────────────────────
 if (process.env.SIMULATION_MODE !== 'true') {
@@ -29,28 +30,10 @@ if (process.env.SIMULATION_MODE !== 'true') {
   process.exit(1)
 }
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.PUBLIC_SUPABASE_URL
-const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY
-
-if (!SUPABASE_URL || !SUPABASE_KEY) {
-  console.error('❌ Missing SUPABASE_URL or SUPABASE_SECRET_KEY in .env.local')
-  process.exit(1)
-}
-
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { autoRefreshToken: false, persistSession: false },
-})
-
-// ─── CLI Args ───────────────────────────────────────────────────────
 const args = process.argv.slice(2)
-const flag = (name: string) => args.includes(`--${name}`)
-const param = (name: string, fallback: string) => {
-  const idx = args.indexOf(`--${name}`)
-  return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback
-}
-
-const DRY_RUN = flag('dry-run')
-const TENANT_ID = param('tenant-id', '4fa1cbbe-49ff-4cde-a686-8d34252945b4')
+const supabase = devServiceClient(args)
+const DRY_RUN = args.includes('--dry-run')
+let TENANT_ID = ''
 
 // ─── Period Definitions ─────────────────────────────────────────────
 interface PeriodDef {
@@ -60,10 +43,7 @@ interface PeriodDef {
   daysInPeriod: number
 }
 
-const PERIODS: PeriodDef[] = [
-  { label: 'February 2026', startAt: '2026-02-01T00:00:00Z', endAt: '2026-02-28T23:59:59Z', daysInPeriod: 28 },
-  { label: 'March 2026', startAt: '2026-03-01T00:00:00Z', endAt: '2026-03-31T23:59:59Z', daysInPeriod: 31 },
-]
+let PERIODS: PeriodDef[] = []
 
 // ─── Helpers ────────────────────────────────────────────────────────
 
@@ -88,24 +68,27 @@ async function getInventorySnapshotAtDate(
 
   if (itemsErr) throw new Error(`Inventory fetch failed: ${itemsErr.message}`)
 
-  // Get movements to reverse (everything after the target point in time)
-  let query = db
-    .from('stock_movements')
-    .select('inventory_item_id, quantity_change')
-    .eq('tenant_id', tenantId)
-
-  if (mode === 'before') {
-    query = query.gte('created_at', asOf)
-  } else {
-    query = query.gt('created_at', asOf)
+  // Get movements to reverse (everything after the target point in time). Paged: a query
+  // returns at most 1,000 rows, and a few months of sales make many more movements.
+  const movements: Array<{ inventory_item_id: string; quantity_change: number | string | null }> = []
+  const PAGE = 1000
+  for (let from = 0; ; from += PAGE) {
+    let query = db
+      .from('stock_movements')
+      .select('inventory_item_id, quantity_change')
+      .eq('tenant_id', tenantId)
+      .order('id')
+      .range(from, from + PAGE - 1)
+    query = mode === 'before' ? query.gte('created_at', asOf) : query.gt('created_at', asOf)
+    const { data, error: movErr } = await query
+    if (movErr) throw new Error(`Stock movements fetch failed: ${movErr.message}`)
+    movements.push(...(data ?? []))
+    if (!data || data.length < PAGE) break
   }
-
-  const { data: movements, error: movErr } = await query
-  if (movErr) throw new Error(`Stock movements fetch failed: ${movErr.message}`)
 
   // Sum movements to reverse per item
   const adjustments = new Map<string, number>()
-  for (const m of movements ?? []) {
+  for (const m of movements) {
     const prev = adjustments.get(m.inventory_item_id) ?? 0
     adjustments.set(m.inventory_item_id, prev + Number(m.quantity_change ?? 0))
   }
@@ -164,8 +147,13 @@ async function getDailyPurchases(
 
 // ─── Main ───────────────────────────────────────────────────────────
 async function main() {
+  const tenant = await resolveTenant(supabase, args)
+  TENANT_ID = tenant.id
+  const range = simRange(args)
+  PERIODS = wholeMonthsIn(range.startDate, range.endDate)
   console.log('📊 COGS Period Creation & Closing')
-  console.log(`   Tenant: ${TENANT_ID}`)
+  console.log(`   Tenant: ${tenant.slug}`)
+  console.log(`   Months: ${PERIODS.map(p => p.label).join(', ') || 'none (no whole month in range)'}`)
   console.log(`   Dry run: ${DRY_RUN}`)
   console.log()
 
