@@ -21,7 +21,7 @@
 
 1. ~~**Sale → ingredient depletion — MISSING (critical).**~~ **Done in MOK-179.** Sales sync now resolves each sold line through `src/lib/cogs/recipe-resolver.ts` (the same code the report uses: recipe in effect at the sale time, sellable overrides, modifier recipes, yield, loss %, unit conversion). Lines with an approved recipe get `impact_type='recipe'` and one `sale` stock movement per ingredient, written by `apply_sale_depletions()`. A unique index on `(tenant_id, sales_transaction_item_id, inventory_item_id)` stops a sale deducting twice. Ingredients on a pack row are taken from its single row. Sellables with no recipe are recorded with `impact_reason='No approved recipe'` and `metadata.no_recipe=true`. Stock is now `numeric` and may go below zero, which shows a recipe or count is off.
 2. **No operator UI** to generate/approve AI recipes — routes + AI service exist, but nothing in `COGSManagement` triggers them; products missing recipes aren't surfaced. → **MOK-180 (D2)**.
-3. **No production estimation workflow** — only dev/sim scripts (`estimate-sim-recipes.ts`, `simulate-cogs-sales.ts`, `seed-cogs-recipes.ts`). → **MOK-181 (D3)**.
+3. ~~**No production estimation workflow**~~ — **done (MOK-181)**: admin "Estimate next batch" runs up to 25 of the busiest missing products in the background (one running batch per tenant, 100 estimates/day, cost preview). `estimate-sim-recipes.ts` and `approve-sim-recipes.ts` now use the same batch and approval code and refuse production.
 
 ## Tracking
 
