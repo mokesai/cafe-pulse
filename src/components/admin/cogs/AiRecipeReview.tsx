@@ -8,6 +8,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, Sparkles } from 'lucide-react'
+import EstimateBatchPanel from './EstimateBatchPanel'
 import { approvalPayload, draftFromEstimate, isEdited, type DraftLine, type EstimateLine } from './ai-recipe-draft'
 
 const RECIPE_UNITS = ['each', 'g', 'oz', 'lb', 'ml', 'liter', 'gallon'] as const
@@ -173,6 +174,8 @@ export default function AiRecipeReview() {
           {message.text}
         </div>
       )}
+
+      <EstimateBatchPanel missingCount={missing.length} onProgress={refresh} />
 
       <section>
         <div className="mb-2 flex items-center justify-between gap-4">
