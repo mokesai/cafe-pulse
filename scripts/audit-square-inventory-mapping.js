@@ -22,7 +22,7 @@ require('dotenv').config({ path: '.env.local' })
 const fs = require('node:fs')
 const path = require('node:path')
 const { createClient } = require('@supabase/supabase-js')
-const stringSimilarity = require('string-similarity')
+const stringSimilarity = require('./utils/string-similarity')
 
 function createSupabaseClient() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL

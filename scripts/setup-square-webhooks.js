@@ -6,16 +6,6 @@
  * Usage: node scripts/setup-square-webhooks.js [--environment=sandbox|production]
  */
 
-// Import fetch for Node.js environment
-let fetch
-if (typeof globalThis.fetch === 'undefined') {
-  // Node.js < 18 or fetch not available
-  fetch = require('node-fetch')
-} else {
-  // Use built-in fetch (Node.js 18+)
-  fetch = globalThis.fetch
-}
-
 // Load environment variables
 require('dotenv').config({ path: '.env.local' })
 require('dotenv').config({ path: '.env' })
