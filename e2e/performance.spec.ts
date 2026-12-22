@@ -16,6 +16,7 @@
  */
 
 import { test, expect } from '@playwright/test'
+import { credentialsFromEnv } from './fixtures/credentials'
 import fs from 'fs'
 import path from 'path'
 
@@ -23,9 +24,6 @@ import path from 'path'
 
 const BASE_URL = process.env.TEST_TENANT_BASE_URL || process.env.BASE_URL || 'https://bigcafe.staging.cafepulse.org'
 const API_BASE = `${BASE_URL}/api/admin`
-
-const ADMIN_EMAIL = process.env.TEST_TENANT_ADMIN_EMAIL ?? 'test-admin@cafe-pulse.test'
-const ADMIN_PASSWORD = process.env.TEST_TENANT_ADMIN_PASSWORD ?? 'TestAdmin123!'
 
 const FIXTURES = path.resolve(__dirname, '../tests/e2e/fixtures/pdfs')
 
@@ -39,8 +37,9 @@ const LARGE_PDF_TIMEOUT_MS = 120_000
 
 async function loginAsAdmin(page: import('@playwright/test').Page) {
   await page.goto(`${BASE_URL}/admin/login`)
-  await page.getByLabel(/email/i).fill(ADMIN_EMAIL)
-  await page.getByLabel(/password/i).fill(ADMIN_PASSWORD)
+  const admin = credentialsFromEnv('TEST_TENANT_ADMIN')
+  await page.getByLabel(/email/i).fill(admin.email)
+  await page.getByLabel(/password/i).fill(admin.password)
   await page.getByRole('button', { name: /sign in/i }).click()
   await page.waitForURL(/\/admin\/dashboard/, { timeout: 15_000 })
 }

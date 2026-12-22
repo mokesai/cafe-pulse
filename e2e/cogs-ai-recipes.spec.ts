@@ -14,18 +14,18 @@
  * Role: tenant admin of bigcafe.
  */
 import { test, expect, type Page } from '@playwright/test'
+import { credentialsFromEnv } from './fixtures/credentials'
 
 const BASE_URL = process.env.TEST_TENANT_BASE_URL || process.env.BASE_URL || 'https://bigcafe.staging.cafepulse.org'
 const API_BASE = `${BASE_URL}/api/admin`
-const ADMIN_EMAIL = process.env.TEST_TENANT_ADMIN_EMAIL ?? 'test-admin@cafe-pulse.test'
-const ADMIN_PASSWORD = process.env.TEST_TENANT_ADMIN_PASSWORD ?? 'TestAdmin123!'
 
 async function loginAsAdmin(page: Page) {
   await page.goto(`${BASE_URL}/admin/login`)
   // Let the page settle first: a reload while the dev server compiles would clear the fields.
   await page.waitForLoadState('networkidle')
-  await page.getByLabel(/email/i).fill(ADMIN_EMAIL)
-  await page.getByLabel(/password/i).fill(ADMIN_PASSWORD)
+  const admin = credentialsFromEnv('TEST_TENANT_ADMIN')
+  await page.getByLabel(/email/i).fill(admin.email)
+  await page.getByLabel(/password/i).fill(admin.password)
   await page.getByRole('button', { name: /sign in/i }).click()
   await page.waitForURL(/\/admin\/dashboard/, { timeout: 15_000 })
 }
