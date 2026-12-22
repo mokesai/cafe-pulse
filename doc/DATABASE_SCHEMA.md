@@ -46,11 +46,11 @@ COMMENT ON TABLE public.orders IS 'Customer orders placed through the site';
 After adding or pulling a migration:
 
 ```bash
-npx --yes supabase@2.67.1 migration up --local   # or: docker/dev.sh reset
+npx --yes supabase@2.122.1 migration up --local   # or: docker/dev.sh reset
 npm run db:schema-doc
 ```
 
-`2.67.1` is the Supabase CLI version pinned in `package-lock.json`, the one `docker/dev.sh`
+`2.122.1` is the Supabase CLI version pinned in `package-lock.json`, the one `docker/dev.sh`
 uses; it is filled in when the doc is regenerated. Another version may fail on your local database.
 
 The script needs the project's packages on your machine (`npm ci --legacy-peer-deps`). With the Docker
