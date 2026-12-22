@@ -47,6 +47,7 @@
     "db:migrate": "npx supabase db push",
     "db:reset": "npx supabase db reset",
     "db:generate": "npx supabase gen types typescript --local",
+    "db:schema-doc": "node scripts/generate-schema-doc.mjs",
     "db:link": "npx supabase link",
     "test:ai": "node scripts/test-ai-invoice-parsing.js",
     "spike:mok-110": "npx tsx scripts/spike-mok-110/run.ts"
