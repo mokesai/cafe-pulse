@@ -7,23 +7,30 @@ pipeline running. No tooling can do this for you — it requires admin access to
 
 ## 1. GitHub Actions Secrets
 
-Go to: **GitHub → mokesai/cafe-pulse → Settings → Secrets and variables → Actions → New repository secret**
+Go to: **GitHub → mokesai/cafe-pulse → Settings → Environments → preview → Environment secrets**
 
 ### Test Credentials
 
 These are the accounts the E2E tests log in as. Create them in your Supabase (staging/test)
 database first, then add the credentials here.
 
-| Secret name             | Value                                             | Notes                                             |
-|-------------------------|---------------------------------------------------|---------------------------------------------------|
-| `TEST_EMAIL`            | Platform/super-admin email                        | The `super_admin` account used for platform tests |
-| `TEST_PASSWORD`         | Platform/super-admin password                     | Must have MFA disabled (use `SKIP_MFA_FOR_TESTING`) |
-| `TEST_OWNER_EMAIL`      | Tenant owner email (`owner` role)                 | e.g. `test-owner@cafe-pulse.test`                 |
-| `TEST_OWNER_PASSWORD`   | Tenant owner password                             |                                                   |
-| `TEST_ADMIN_EMAIL`      | Tenant admin email (`admin` role)                 | e.g. `test-admin@cafe-pulse.test`                 |
-| `TEST_ADMIN_PASSWORD`   | Tenant admin password                             |                                                   |
-| `TEST_STAFF_EMAIL`      | Staff email (`staff` role)                        | e.g. `test-staff@cafe-pulse.test`                 |
-| `TEST_STAFF_PASSWORD`   | Staff password                                    |                                                   |
+| Secret name                  | Value                                | Notes                                             |
+|------------------------------|--------------------------------------|---------------------------------------------------|
+| `TEST_SUPER_ADMIN_EMAIL`     | Platform/super-admin email           | The `super_admin` account used for platform tests |
+| `TEST_SUPER_ADMIN_PASSWORD`  | Platform/super-admin password        | Must have MFA disabled (use `SKIP_MFA_FOR_TESTING`) |
+| `TEST_TENANT_OWNER_EMAIL`    | Tenant owner email (`owner` role)    | e.g. `test-owner@cafe-pulse.test`                 |
+| `TEST_TENANT_OWNER_PASSWORD` | Tenant owner password                |                                                   |
+| `TEST_TENANT_ADMIN_EMAIL`    | Tenant admin email (`admin` role)    | e.g. `test-admin@cafe-pulse.test`                 |
+| `TEST_TENANT_ADMIN_PASSWORD` | Tenant admin password                |                                                   |
+| `TEST_STAFF_EMAIL`           | Staff email (`staff` role)           | e.g. `test-staff@cafe-pulse.test`. RBAC tests only |
+| `TEST_STAFF_PASSWORD`        | Staff password                       |                                                   |
+
+These are **environment** secrets on the `preview` environment (Settings → Environments →
+preview), not repository secrets: the E2E job runs with `environment: preview`.
+
+Never write any of these values in the repo, not even as a fallback in a test. The repo is
+public. Tests read them through `e2e/fixtures/credentials.ts`, which fails with a clear
+message when one is missing. The values live in the team password manager.
 
 > **Note:** All test accounts must have `SKIP_MFA_FOR_TESTING=true` effective or MFA disabled.
 > The workflow already sets this env var. Make sure the app respects it in your Supabase
@@ -156,7 +163,7 @@ The following workflow steps **will silently fail or be skipped** if secrets are
 | Step / Feature               | Required secrets                                                |
 |------------------------------|-----------------------------------------------------------------|
 | App boots at all             | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`    |
-| Any auth test                | `TEST_EMAIL` + `TEST_PASSWORD` (or role-specific variants)     |
+| Any auth test                | `TEST_TENANT_ADMIN_EMAIL` + `TEST_TENANT_ADMIN_PASSWORD`        |
 | RBAC tests (owner/admin/staff) | All 4 role credential pairs                                   |
 | Tests against staging URL    | `BASE_URL` (optional — without it, local server is used)       |
 | Square payment flows         | `NEXT_PUBLIC_SQUARE_APPLICATION_ID`, `NEXT_PUBLIC_SQUARE_LOCATION_ID` |

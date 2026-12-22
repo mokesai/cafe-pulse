@@ -1,5 +1,6 @@
 import { test as base } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { credentialsFromEnv } from './credentials';
 
 /**
  * Role-specific test fixtures
@@ -14,27 +15,13 @@ type RoleFixtures = {
   customerPage: Page;
 };
 
+// Read lazily, so a missing variable fails only the test that needs it.
 const roles = {
-  platformAdmin: {
-    email: 'lloyd.ops@agentmail.to',
-    password: 'TestPassword123!',
-  },
-  tenantAdmin: {
-    email: 'wanda.dev@example.com',
-    password: 'TestPassword123!',
-  },
-  admin: {
-    email: 'milli.design@example.com',
-    password: 'TestPassword123!',
-  },
-  staff: {
-    email: 'jesse.business@example.com',
-    password: 'TestPassword123!',
-  },
-  customer: {
-    email: 'marvin.marketing@example.com',
-    password: 'TestPassword123!',
-  },
+  get platformAdmin() { return credentialsFromEnv('TEST_PLATFORM_ADMIN', 'TEST_SUPER_ADMIN'); },
+  get tenantAdmin() { return credentialsFromEnv('TEST_TENANT_OWNER'); },
+  get admin() { return credentialsFromEnv('TEST_ADMIN', 'TEST_TENANT_ADMIN'); },
+  get staff() { return credentialsFromEnv('TEST_STAFF'); },
+  get customer() { return credentialsFromEnv('TEST_CUSTOMER'); },
 };
 
 async function loginAs(page: Page, email: string, password: string) {

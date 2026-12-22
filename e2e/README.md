@@ -18,8 +18,12 @@ Create a `.env.local` file with:
 # Staging environment
 BASE_URL=https://staging.cafepulse.org
 
-# Admin test account credentials
-TEST_PASSWORD=<admin-password>
+# Test account credentials (values are in the team password manager;
+# never commit them). See docs/ci-setup.md for the full list.
+TEST_TENANT_ADMIN_EMAIL=<admin-email>
+TEST_TENANT_ADMIN_PASSWORD=<admin-password>
+TEST_TENANT_OWNER_EMAIL=<owner-email>
+TEST_TENANT_OWNER_PASSWORD=<owner-password>
 ```
 
 ### First Run
@@ -92,7 +96,7 @@ Tests run on pull requests via GitHub Actions. See `.github/workflows/e2e.yml` (
 
 ### Tests timeout
 - Check if staging environment is accessible
-- Verify TEST_PASSWORD is set correctly
+- Verify TEST_TENANT_ADMIN_EMAIL and TEST_TENANT_ADMIN_PASSWORD are set
 - Increase timeouts in playwright.config.ts
 
 ### Selector not found
