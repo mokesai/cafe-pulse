@@ -80,11 +80,11 @@ export async function POST(request: NextRequest) {
       console.log('Testing string similarity libraries...')
       
       // Test that libraries can be loaded
-      const { default: stringSimilarity } = await import('string-similarity')
+      const { compareTwoStrings } = await import('@/lib/matching/string-similarity')
       const { default: Fuse } = await import('fuse.js')
-      
+
       // Simple functionality test
-      const similarity = stringSimilarity.compareTwoStrings('coffee beans', 'coffee bean')
+      const similarity = compareTwoStrings('coffee beans', 'coffee bean')
       const fuse = new Fuse(['coffee beans', 'tea bags'], { keys: [] })
       const fuseResults = fuse.search('coffee')
       

@@ -5,8 +5,6 @@
  * This mimics exactly what the frontend receives
  */
 
-const fetch = require('node-fetch');
-
 async function testMenuApi() {
   console.log('🍽️ Testing Menu API Response (READ-ONLY)');
   console.log('='.repeat(50));
