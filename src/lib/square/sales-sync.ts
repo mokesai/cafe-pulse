@@ -470,6 +470,7 @@ async function applyAutoDecrements(
     quantity: number
     orderId: string
     lineName: string
+    occurredAt?: string
   }>,
   dryRun: boolean
 ) {
@@ -507,7 +508,8 @@ async function applyAutoDecrements(
       previous_stock: previousStock,
       new_stock: newStock,
       reference_id: autoItem.orderId,
-      notes: `Square sale sync: ${autoItem.lineName}`
+      notes: `Square sale sync: ${autoItem.lineName}`,
+      ...(autoItem.occurredAt ? { created_at: autoItem.occurredAt } : {}),
     })
   }
 
@@ -560,6 +562,7 @@ export async function processSalesOrders(
     quantity: number
     orderId: string
     lineName: string
+    occurredAt?: string
   }> = []
 
   let latestOrderedAt: string | undefined
@@ -637,7 +640,7 @@ export async function processSalesOrders(
 
       if (impactType === 'auto' && inventoryItem) {
         metrics.autoDecrements += quantity
-        autoItemsForAdjustment.push({ inventory: inventoryItem, quantity, orderId: order.id, lineName })
+        autoItemsForAdjustment.push({ inventory: inventoryItem, quantity, orderId: order.id, lineName, occurredAt: orderedAt })
       } else if (impactType === 'recipe') {
         metrics.recipeLines += quantity
       } else if (impactType === 'manual') {
@@ -682,6 +685,7 @@ export async function processSalesOrders(
         salesTransactionItemId: saleLineId,
         orderId: order.id,
         lineName: lineItemsPayload[index].name,
+        occurredAt: orderedAt,
       })
     })
 

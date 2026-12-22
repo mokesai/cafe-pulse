@@ -1,179 +1,109 @@
 #!/usr/bin/env node
-
 /**
- * Seed simulated drink recipes directly into cogs_product_recipes
+ * Seed approved recipes for some of the simulated drinks, so sales of those drinks deplete their
+ * ingredients and the rest are left for AI Recipes (/admin/cogs) to estimate.
+ *
+ * --recipes 3 (default): Latte, Double Espresso, Iced Tea. --recipes all | none | <n>.
+ * A product that already has a recipe in effect is skipped. Recipes take effect from
+ * --start-date, so simulated sales in the range use them. Lines are checked the same way the
+ * admin approval checks them. Refuses production.
+ *
+ * Usage:
+ *   npx tsx scripts/seed-sim-recipes.ts [--tenant bigcafe] [--recipes 3] [--start-date YYYY-MM-DD]
  */
+import { argValue, devServiceClient, resolveTenant, simRange } from './sim-script-env'
+import { DEFAULT_RECIPE_PRODUCTS, SIM_RECIPES } from './sim-catalog'
+import { validateRecipeLines } from '../src/lib/cogs/recipe-lines'
 
-import { createClient } from '@supabase/supabase-js'
-import dotenv from 'dotenv'
-
-dotenv.config({ path: '.env.local' })
-
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.PUBLIC_SUPABASE_URL
-const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY
-const TENANT_ID = '4fa1cbbe-49ff-4cde-a686-8d34252945b4'
-
-if (!SUPABASE_URL || !SUPABASE_KEY) {
-  console.error('❌ Missing Supabase credentials')
-  process.exit(1)
-}
-
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { autoRefreshToken: false, persistSession: false }
-})
-
-// Map of drink → [{ inventory_item_id, quantity, unit }]
-const RECIPES: Record<string, Array<{ name: string; qty: number; unit: string }>> = {
-  'Latte': [
-    { name: 'Whole Milk', qty: 10, unit: 'oz' },
-    { name: 'Espresso Beans', qty: 2, unit: 'oz' },
-  ],
-  'Frappuccino': [
-    { name: 'Whole Milk', qty: 8, unit: 'oz' },
-    { name: 'Mocha Sauce', qty: 1.5, unit: 'oz' },
-    { name: 'Whipped Cream Can', qty: 0.5, unit: 'oz' },
-  ],
-  'Double Espresso': [
-    { name: 'Espresso Beans', qty: 3, unit: 'oz' },
-  ],
-  'Refresher': [
-    { name: 'Strawberry Puree', qty: 2, unit: 'oz' },
-    { name: 'Mango Puree', qty: 1, unit: 'oz' },
-  ],
-  'Iced Tea': [
-    { name: 'Vanilla Syrup', qty: 1, unit: 'oz' },
-  ],
-  'Smoothie': [
-    { name: 'Whole Milk', qty: 8, unit: 'oz' },
-    { name: 'Strawberry Puree', qty: 2.5, unit: 'oz' },
-  ],
-  'Matcha Latte': [
-    { name: 'Oat Milk', qty: 10, unit: 'oz' },
-    { name: 'Matcha Powder', qty: 1.5, unit: 'oz' },
-  ],
-  'Chai Latte': [
-    { name: 'Oat Milk', qty: 8, unit: 'oz' },
-    { name: 'Chai Concentrate', qty: 2, unit: 'oz' },
-  ],
-  'Caramel Latte': [
-    { name: 'Espresso Beans', qty: 2, unit: 'oz' },
-    { name: 'Caramel Syrup', qty: 1.5, unit: 'oz' },
-    { name: 'Whole Milk', qty: 10, unit: 'oz' },
-  ],
-  'Hazelnut Latte': [
-    { name: 'Espresso Beans', qty: 2, unit: 'oz' },
-    { name: 'Hazelnut Syrup', qty: 1.5, unit: 'oz' },
-    { name: 'Whole Milk', qty: 10, unit: 'oz' },
-  ],
+function recipeProducts(choice: string): string[] {
+  const all = [...DEFAULT_RECIPE_PRODUCTS, ...Object.keys(SIM_RECIPES).filter(n => !DEFAULT_RECIPE_PRODUCTS.includes(n))]
+  if (choice === 'all') return all
+  if (choice === 'none') return []
+  const n = Number(choice)
+  if (!Number.isInteger(n) || n < 0) {
+    console.error('--recipes must be all, none or a whole number')
+    process.exit(1)
+  }
+  return all.slice(0, n)
 }
 
 async function main() {
-  console.log('🥤 Seeding drink recipes...')
-  console.log(`   Tenant: ${TENANT_ID}`)
-  console.log()
+  const args = process.argv.slice(2)
+  const db = devServiceClient(args)
+  const tenant = await resolveTenant(db, args)
+  const { startDate } = simRange(args)
+  const names = recipeProducts(argValue(args, '--recipes', String(DEFAULT_RECIPE_PRODUCTS.length)))
+  console.log(`🥤 Seeding ${names.length} simulation recipes for ${tenant.slug}, effective ${startDate}`)
+  if (names.length === 0) return
 
-  // Get all inventory items to map names to IDs
-  const { data: items, error: itemErr } = await supabase
-    .from('inventory_items')
-    .select('id, item_name')
-    .eq('tenant_id', TENANT_ID)
+  const [{ data: items, error: itemErr }, { data: products, error: prodErr }] = await Promise.all([
+    db.from('inventory_items').select('id, item_name').eq('tenant_id', tenant.id).like('square_item_id', 'SEED-%').is('deleted_at', null),
+    db.from('cogs_products').select('id, name').eq('tenant_id', tenant.id).like('square_item_id', 'SIM-%').in('name', names),
+  ])
+  if (itemErr) throw new Error(itemErr.message)
+  if (prodErr) throw new Error(prodErr.message)
+  const itemIds = new Map((items ?? []).map(i => [i.item_name as string, i.id as string]))
+  const productIds = new Map((products ?? []).map(p => [p.name as string, p.id as string]))
 
-  if (itemErr) {
-    console.error('❌ Failed to fetch inventory:', itemErr.message)
-    process.exit(1)
-  }
-
-  const itemMap = new Map(items?.map(i => [i.item_name, i.id]) ?? [])
-  console.log(`Found ${itemMap.size} inventory items`)
-  console.log()
-
-  // Get products
-  const { data: products, error: prodErr } = await supabase
-    .from('cogs_products')
-    .select('id, name')
-    .eq('tenant_id', TENANT_ID)
-
-  if (prodErr) {
-    console.error('❌ Failed to fetch products:', prodErr.message)
-    process.exit(1)
-  }
-
-  const productMap = new Map(products?.map(p => [p.name, p.id]) ?? [])
-  console.log(`Found ${productMap.size} products`)
-  console.log()
+  const { data: current, error: curErr } = await db
+    .from('cogs_product_recipes')
+    .select('product_id')
+    .eq('tenant_id', tenant.id)
+    .in('product_id', [...productIds.values()])
+    .is('effective_to', null)
+  if (curErr) throw new Error(curErr.message)
+  const hasRecipe = new Set((current ?? []).map(r => r.product_id as string))
 
   let created = 0
-
-  for (const [drinkName, ingredients] of Object.entries(RECIPES)) {
-    const productId = productMap.get(drinkName)
+  for (const name of names) {
+    const productId = productIds.get(name)
     if (!productId) {
-      console.warn(`  ⚠️  ${drinkName}: product not found`)
+      console.warn(`  ⚠️  ${name}: product not found (run seed-drink-products first)`)
+      continue
+    }
+    if (hasRecipe.has(productId)) {
+      console.log(`  ⏭️  ${name} (has a recipe)`)
+      continue
+    }
+    const lines = SIM_RECIPES[name].map(l => ({ inventory_item_id: itemIds.get(l.item), qty: l.qty, unit: l.unit, loss_pct: 0 }))
+    const check = await validateRecipeLines(db, tenant.id, lines)
+    if (!check.ok) {
+      console.error(`  ❌ ${name}: ${check.errors.join('; ')}`)
       continue
     }
 
-    // Build recipe lines
-    const lines = ingredients
-      .map(ing => {
-        const itemId = itemMap.get(ing.name)
-        if (!itemId) {
-          console.warn(`    ⚠️  ${ing.name} not found`)
-          return null
-        }
-        return { inventory_item_id: itemId, qty: ing.qty, unit: ing.unit, loss_pct: 0 }
-      })
-      .filter(l => l !== null)
-
-    if (lines.length === 0) {
-      console.warn(`  ❌ ${drinkName}: no ingredients found`)
-      continue
-    }
-
-    // Create recipe
-    const { data: recipe, error: recipeErr } = await supabase
+    const { data: recipe, error: recipeErr } = await db
       .from('cogs_product_recipes')
       .insert({
-        tenant_id: TENANT_ID,
+        tenant_id: tenant.id,
         product_id: productId,
         version: 1,
-        effective_from: new Date().toISOString(),
+        effective_from: `${startDate}T00:00:00Z`,
         yield_qty: 1,
-        yield_unit: 'drink',
+        yield_unit: 'each',
         notes: 'Simulated recipe',
       })
       .select('id')
       .single()
-
-    if (recipeErr) {
-      console.error(`  ❌ ${drinkName}: ${recipeErr.message}`)
+    if (recipeErr || !recipe) {
+      console.error(`  ❌ ${name}: ${recipeErr?.message}`)
       continue
     }
-
-    // Add recipe lines
-    const lineRows = lines.map(l => ({
-      recipe_id: recipe.id,
-      inventory_item_id: l.inventory_item_id,
-      qty: l.qty,
-      unit: l.unit,
-      loss_pct: l.loss_pct,
-    }))
-
-    const { error: lineErr } = await supabase
+    const { error: lineErr } = await db
       .from('cogs_product_recipe_lines')
-      .insert(lineRows)
-
+      .insert(check.lines.map(l => ({ ...l, tenant_id: tenant.id, recipe_id: recipe.id })))
     if (lineErr) {
-      console.error(`  ❌ ${drinkName} lines: ${lineErr.message}`)
-    } else {
-      console.log(`  ✅ ${drinkName} (${lines.length} ingredients)`)
-      created++
+      await db.from('cogs_product_recipes').delete().eq('id', recipe.id)
+      console.error(`  ❌ ${name} lines: ${lineErr.message}`)
+      continue
     }
+    console.log(`  ✅ ${name} (${check.lines.length} ingredients)`)
+    created++
   }
-
-  console.log()
   console.log(`✅ ${created} recipes created`)
 }
 
 main().catch(err => {
-  console.error('💥 Failed:', err)
+  console.error('💥 Failed:', err instanceof Error ? err.message : err)
   process.exit(1)
 })

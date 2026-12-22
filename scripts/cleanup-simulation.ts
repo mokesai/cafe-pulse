@@ -1,137 +1,104 @@
 #!/usr/bin/env node
-
 /**
- * Clean up all simulation data to start fresh
+ * Remove one tenant's simulated activity so the simulation can be run again from scratch:
+ * simulated sales, POs, invoices, stock movements and cost history on the SEED-* inventory,
+ * simulation COGS periods (with their reports and valuations), and the simulated sync runs.
+ * SEED-* stock goes back to 0. The simulated menu, inventory rows, recipes and AI estimates are
+ * kept. Only rows the simulation made are touched, and only for this tenant. Refuses production.
+ *
+ * Usage:
+ *   SIMULATION_MODE=true npx tsx scripts/cleanup-simulation.ts [--tenant bigcafe]
  */
+import { devServiceClient, resolveTenant } from './sim-script-env'
 
-import { createClient } from '@supabase/supabase-js'
-import dotenv from 'dotenv'
-
-dotenv.config({ path: '.env.local' })
-
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.PUBLIC_SUPABASE_URL
-const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY
-const TENANT_ID = '4fa1cbbe-49ff-4cde-a686-8d34252945b4'
-
-if (!SUPABASE_URL || !SUPABASE_KEY) {
-  console.error('❌ Missing Supabase credentials')
+if (process.env.SIMULATION_MODE !== 'true') {
+  console.error('❌ SIMULATION_MODE must be set to "true"')
   process.exit(1)
 }
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { autoRefreshToken: false, persistSession: false }
-})
-
-async function main() {
-  console.log('🧹 Cleaning up simulation data...')
-  console.log(`   Tenant: ${TENANT_ID}`)
-  console.log()
-
-  try {
-    // Delete stock movements (must happen before sales/PO deletes)
-    console.log('  Deleting stock movements...')
-    await supabase
-      .from('stock_movements')
-      .delete()
-      .eq('tenant_id', TENANT_ID)
-      .gte('created_at', '2026-02-01')
-
-    // Delete cost history from simulation invoices
-    console.log('  Deleting cost history...')
-    await supabase
-      .from('inventory_item_cost_history')
-      .delete()
-      .like('notes', 'Invoice SIM-INV-%')
-
-    // Delete sales transactions (cascades to items)
-    console.log('  Deleting sales transactions...')
-    await supabase
-      .from('sales_transactions')
-      .delete()
-      .like('order_number', '#SIM-%')
-      .eq('tenant_id', TENANT_ID)
-
-    // Delete order-invoice matches before POs and invoices
-    console.log('  Deleting order-invoice matches...')
-    await supabase
-      .from('order_invoice_matches')
-      .delete()
-      .eq('tenant_id', TENANT_ID)
-      .eq('match_method', 'simulation')
-
-    // Delete invoices (cascades to items)
-    console.log('  Deleting invoices...')
-    await supabase
-      .from('invoices')
-      .delete()
-      .like('invoice_number', 'SIM-INV-%')
-      .eq('tenant_id', TENANT_ID)
-
-    // Delete purchase orders (cascades to items & receipts)
-    console.log('  Deleting purchase orders...')
-    await supabase
-      .from('purchase_orders')
-      .delete()
-      .like('order_number', 'SIM-PO-%')
-      .eq('tenant_id', TENANT_ID)
-
-    // Reset inventory stock to 0 (seed state) for all simulation items
-    console.log('  Resetting inventory stock to 0...')
-    await supabase
-      .from('inventory_items')
-      .update({ current_stock: 0 })
-      .eq('tenant_id', TENANT_ID)
-      .like('square_item_id', 'SEED-%')
-
-    // Delete COGS periods
-    console.log('  Deleting COGS periods...')
-    const { data: periods } = await supabase
-      .from('cogs_periods')
-      .select('id')
-      .eq('tenant_id', TENANT_ID)
-      .gte('start_at', '2026-02-01')
-      .lte('end_at', '2026-04-01')
-
-    if (periods?.length) {
-      for (const p of periods) {
-        await supabase
-          .from('inventory_valuations')
-          .delete()
-          .eq('period_id', p.id)
-
-        await supabase
-          .from('cogs_reports')
-          .delete()
-          .eq('period_id', p.id)
-
-        await supabase
-          .from('cogs_periods')
-          .delete()
-          .eq('id', p.id)
-      }
-    }
-
-    // Delete daily summaries
-    console.log('  Deleting daily COGS summaries...')
-    await supabase
-      .from('ai_cogs_daily_summaries')
-      .delete()
-      .eq('tenant_id', TENANT_ID)
-      .gte('summary_date', '2026-02-01')
-      .lte('summary_date', '2026-03-31')
-
-    console.log()
-    console.log('✅ Cleanup complete. Ready to re-run simulation.')
-    console.log()
-    console.log('Next steps:')
-    console.log('  SIMULATION_MODE=true npx tsx scripts/simulate-operations.ts')
-    console.log('  SIMULATION_MODE=true npx tsx scripts/simulate-sales.ts')
-    console.log('  SIMULATION_MODE=true npx tsx scripts/close-cogs-periods.ts')
-    console.log('  npx tsx scripts/validate-simulation.ts')
-  } catch (err) {
-    console.error('❌ Cleanup failed:', err instanceof Error ? err.message : String(err))
-    process.exit(1)
-  }
+async function run(label: string, query: PromiseLike<{ error: { message: string } | null; count?: number | null }>) {
+  const { error, count } = await query
+  if (error) throw new Error(`${label}: ${error.message}`)
+  console.log(`  ✓ ${label}${typeof count === 'number' ? ` (${count})` : ''}`)
 }
 
-main()
+async function main() {
+  const args = process.argv.slice(2)
+  const db = devServiceClient(args)
+  const tenant = await resolveTenant(db, args)
+  console.log(`🧹 Cleaning up simulation data for ${tenant.slug}`)
+  if (args.includes('--dry-run')) {
+    console.log('   Dry run: nothing deleted.')
+    return
+  }
+
+  const { data: items, error: itemErr } = await db
+    .from('inventory_items')
+    .select('id')
+    .eq('tenant_id', tenant.id)
+    .like('square_item_id', 'SEED-%')
+  if (itemErr) throw new Error(itemErr.message)
+  const itemIds = (items ?? []).map(i => i.id as string)
+
+  if (itemIds.length > 0) {
+    await run(
+      'stock movements on simulated inventory',
+      db.from('stock_movements').delete({ count: 'exact' }).eq('tenant_id', tenant.id).in('inventory_item_id', itemIds),
+    )
+    await run(
+      'cost history on simulated inventory',
+      db.from('inventory_item_cost_history').delete({ count: 'exact' }).in('inventory_item_id', itemIds),
+    )
+  }
+  await run(
+    'simulated sales',
+    db.from('sales_transactions').delete({ count: 'exact' }).eq('tenant_id', tenant.id).like('square_order_id', 'SIM-SALE-%'),
+  )
+  await run(
+    'simulated sync runs',
+    db.from('inventory_sales_sync_runs').delete({ count: 'exact' }).eq('tenant_id', tenant.id).like('error_message', 'Simulated sales%'),
+  )
+  await run(
+    'order-invoice matches',
+    db.from('order_invoice_matches').delete({ count: 'exact' }).eq('tenant_id', tenant.id).eq('match_method', 'simulation'),
+  )
+  await run(
+    'simulated invoices',
+    db.from('invoices').delete({ count: 'exact' }).eq('tenant_id', tenant.id).like('invoice_number', 'SIM-INV-%'),
+  )
+  await run(
+    'simulated purchase orders',
+    db.from('purchase_orders').delete({ count: 'exact' }).eq('tenant_id', tenant.id).like('order_number', 'SIM-PO-%'),
+  )
+  if (itemIds.length > 0) {
+    await run('simulated stock reset to 0', db.from('inventory_items').update({ current_stock: 0 }).eq('tenant_id', tenant.id).in('id', itemIds))
+  }
+
+  const { data: periods, error: perErr } = await db
+    .from('cogs_periods')
+    .select('id, start_at, end_at')
+    .eq('tenant_id', tenant.id)
+    .like('notes', 'Simulation:%')
+  if (perErr) throw new Error(perErr.message)
+  for (const p of periods ?? []) {
+    await run(`valuations for period ${p.start_at.slice(0, 10)}`, db.from('inventory_valuations').delete().eq('period_id', p.id))
+    await run(`COGS report for period ${p.start_at.slice(0, 10)}`, db.from('cogs_reports').delete().eq('period_id', p.id))
+    await run(
+      `daily summaries ${p.start_at.slice(0, 10)}..${p.end_at.slice(0, 10)}`,
+      db
+        .from('ai_cogs_daily_summaries')
+        .delete()
+        .eq('tenant_id', tenant.id)
+        .gte('summary_date', p.start_at.slice(0, 10))
+        .lte('summary_date', p.end_at.slice(0, 10)),
+    )
+    await run(`period ${p.start_at.slice(0, 10)}`, db.from('cogs_periods').delete().eq('id', p.id).eq('tenant_id', tenant.id))
+  }
+
+  console.log('✅ Cleanup complete. Run scripts/full_simulation.sh to simulate again.')
+}
+
+main().catch(err => {
+  console.error('❌ Cleanup failed:', err instanceof Error ? err.message : String(err))
+  process.exit(1)
+})

@@ -274,12 +274,42 @@ export async function generateRecipeEstimates(
 }
 
 /**
+ * CI_MOCK_AI_PARSING=true (E2E in CI): a fixed estimate without calling the AI, so browser tests
+ * can generate and approve estimates at no cost. One unit of each of the first two ingredients
+ * stocked in a recipe unit, so the estimate passes approval checks.
+ */
+const MOCK_UNITS = new Set(['each', 'g', 'oz', 'lb', 'ml', 'liter', 'gallon'])
+
+export function mockRecipeEstimate(product: SquareProductInput, candidates: InventoryItemCandidate[]): AiRecipeEstimateResult {
+  const picks = candidates.filter(c => MOCK_UNITS.has((c.unit_type || '').toLowerCase())).slice(0, 2)
+  return {
+    product_id: product.id,
+    product_name: product.name,
+    estimates: picks.map(c => ({
+      inventory_item_id: c.id,
+      item_name: c.item_name,
+      quantity: 1,
+      unit: c.unit_type.toLowerCase(),
+      confidence: 0.5,
+      is_ai_estimated: true as const,
+      notes: 'CI mock estimate',
+    })),
+    overall_confidence: picks.length > 0 ? 0.5 : 0,
+    ai_reasoning: 'CI mock estimate (CI_MOCK_AI_PARSING=true); no AI was called.',
+    ai_model: 'ci-mock',
+    is_ai_estimated: true,
+  }
+}
+
+/**
  * Generate AI recipe estimate for a single product.
  */
 export async function generateSingleRecipeEstimate(
   product: SquareProductInput,
   candidates: InventoryItemCandidate[]
 ): Promise<AiRecipeEstimateResult> {
+  if (process.env.CI_MOCK_AI_PARSING === 'true') return mockRecipeEstimate(product, candidates)
+
   const messages: OpenRouterMessage[] = [
     { role: 'system', content: buildSystemPrompt() },
     { role: 'user', content: buildUserPrompt(product, candidates) },

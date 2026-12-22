@@ -77,6 +77,16 @@ describe('recipe resolver (MOK-179)', () => {
     expect(5 - moves[0].quantity).toBeCloseTo(4.336, 3)
   })
 
+  it('dates the depletion at the sale time when given (MOK-262)', () => {
+    const d = data()
+    d.inventoryById.set('milk', inv('milk', { unit_type: 'gallon', unit_cost: 4 }))
+    const r = resolveSaleLine(d, { sellableKey: 'VAR_LATTE', soldQty: 1, modifiers: [], at })
+    const ctx = { salesTransactionItemId: 'l', orderId: 'o', lineName: 'Latte' }
+    expect(buildDepletionMovements(d, r.ingredients, ctx)[0]).not.toHaveProperty('created_at')
+    const [dated] = buildDepletionMovements(d, r.ingredients, { ...ctx, occurredAt: '2026-11-03T09:15:00Z' })
+    expect(dated.created_at).toBe('2026-11-03T09:15:00Z')
+  })
+
   it('picks the recipe in effect at the sale time', () => {
     const list = data().recipesByProduct.get('p-latte')
     expect(resolveEffective(list, new Date('2026-03-01T00:00:00Z'))?.id).toBe('r-old')

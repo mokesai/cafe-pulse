@@ -11,6 +11,8 @@ export type DepletionMovement = {
   unit_cost: number
   reference_id: string
   notes: string
+  /** When the sale happened; the movement is dated then rather than when the sync ran. */
+  created_at?: string
 }
 
 /**
@@ -40,7 +42,7 @@ const round4 = (n: number) => Math.round(n * 10000) / 10000
 export function buildDepletionMovements(
   data: RecipeData,
   ingredients: ResolvedIngredient[],
-  ctx: { salesTransactionItemId: string; orderId: string; lineName: string },
+  ctx: { salesTransactionItemId: string; orderId: string; lineName: string; occurredAt?: string },
 ): DepletionMovement[] {
   const totals = new Map<string, { quantity: number; unit_cost: number }>()
   for (const ing of ingredients) {
@@ -65,6 +67,7 @@ export function buildDepletionMovements(
       unit_cost: t.unit_cost,
       reference_id: ctx.orderId,
       notes: `Recipe depletion: ${ctx.lineName}`,
+      ...(ctx.occurredAt ? { created_at: ctx.occurredAt } : {}),
     }))
     .filter(m => m.quantity > 0)
 }

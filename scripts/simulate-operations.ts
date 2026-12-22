@@ -3,7 +3,8 @@
 /**
  * MOK-80 (SIM-4): Cafe Operations Simulation — Purchase Orders, Receipts, Invoices
  *
- * Simulates 8 weeks of purchase-side operations (Feb 2 – Mar 30, 2026):
+ * Simulates weekly purchase-side operations over the date range (default: the 90 days up to
+ * yesterday; see sim-script-env.ts):
  *   Monday:    Create POs for Walmart, Odeko, Sam's Club, Bluepoint Bakery
  *   Wednesday: Receive POs (log_purchase_order_receipt RPC) → stock increases
  *   Thursday:  Create matched invoices → confirm with simulatedAt → cost history
@@ -11,13 +12,14 @@
  * Usage:
  *   SIMULATION_MODE=true npx tsx scripts/simulate-operations.ts --dry-run
  *   SIMULATION_MODE=true npx tsx scripts/simulate-operations.ts
- *   SIMULATION_MODE=true npx tsx scripts/simulate-operations.ts --start-date 2026-02-01 --end-date 2026-03-31
+ *   SIMULATION_MODE=true npx tsx scripts/simulate-operations.ts --tenant littlecafe --start-date 2026-02-01 --end-date 2026-03-31
+ *
+ * PO and invoice numbers carry the week's date, and a week whose PO already exists is skipped, so
+ * re-running never receives the same stock twice. Refuses to run against production.
  */
 
-import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-import dotenv from 'dotenv'
-
-dotenv.config({ path: '.env.local' })
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { devServiceClient, resolveTenant, simRange } from './sim-script-env'
 
 // ─── Safety Gate ────────────────────────────────────────────────────
 if (process.env.SIMULATION_MODE !== 'true') {
@@ -25,23 +27,7 @@ if (process.env.SIMULATION_MODE !== 'true') {
   process.exit(1)
 }
 
-// ─── Supabase Client ────────────────────────────────────────────────
-function createSupabaseServiceClient(): SupabaseClient {
-  const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL
-  const serviceKey =
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SERVICE_KEY
-  if (!url) throw new Error('Missing Supabase URL. Set SUPABASE_URL or NEXT_PUBLIC_SUPABASE_URL.')
-  if (!serviceKey) throw new Error('Missing Supabase secret key. Set SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY.')
-  return createClient(url, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  })
-}
-
 // ─── Constants ──────────────────────────────────────────────────────
-const BIGCAFE_TENANT_ID = '4fa1cbbe-49ff-4cde-a686-8d34252945b4'
-
 const SUPPLIER_NAMES = ['Walmart Business', 'Odeko', "Sam's Club", 'Bluepoint Bakery'] as const
 
 // ─── Weekly PO Quantities (calibrated for ~80 drinks/day) ───────────
@@ -90,10 +76,10 @@ const WEEKLY_POS: SupplierPO[] = [
   {
     supplierName: 'Bluepoint Bakery',
     items: [
-      { itemName: 'Sourdough Bread', squareItemId: 'SEED-BP-SOURDOUGH', quantity: 20, unitCost: 12.50 },
-      { itemName: 'Croissants', squareItemId: 'SEED-BP-CROISSANT', quantity: 30, unitCost: 18.00 },
-      { itemName: 'Bagels', squareItemId: 'SEED-BP-BAGEL', quantity: 24, unitCost: 15.00 },
-      { itemName: 'Danish Pastries', squareItemId: 'SEED-BP-DANISH', quantity: 20, unitCost: 16.00 },
+      { itemName: 'Sourdough Sandwiches', squareItemId: 'SEED-BP-SOURDOUGH', quantity: 20, unitCost: 3.75 },
+      { itemName: 'Croissants', squareItemId: 'SEED-BP-CROISSANT', quantity: 40, unitCost: 1.5 },
+      { itemName: 'Bagels', squareItemId: 'SEED-BP-BAGEL', quantity: 28, unitCost: 1.25 },
+      { itemName: 'Danish Pastries', squareItemId: 'SEED-BP-DANISH', quantity: 20, unitCost: 1.6 },
     ],
   },
 ]
@@ -106,19 +92,9 @@ interface Options {
   tenantId: string
 }
 
-function parseArgs(argv: string[]): Options {
+function parseArgs(argv: string[]): Omit<Options, 'tenantId'> {
   const args = argv.slice(2)
-  const flag = (name: string) => args.includes(`--${name}`)
-  const param = (name: string, fallback: string) => {
-    const idx = args.indexOf(`--${name}`)
-    return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback
-  }
-  return {
-    dryRun: flag('dry-run'),
-    startDate: param('start-date', '2026-02-01'),
-    endDate: param('end-date', '2026-03-31'),
-    tenantId: param('tenant-id', BIGCAFE_TENANT_ID),
-  }
+  return { dryRun: args.includes('--dry-run'), ...simRange(args) }
 }
 
 // ─── Date Helpers ───────────────────────────────────────────────────
@@ -207,7 +183,7 @@ async function createPO(
   lines: POLineItem[],
   itemMap: Map<string, InventoryRow>,
 ): Promise<CreatedPO | null> {
-  const orderNumber = `SIM-PO-${supplierName.replace(/[^A-Z0-9]/gi, '').slice(0, 10).toUpperCase()}-W${String(weekNum).padStart(2, '0')}`
+  const orderNumber = `SIM-PO-${supplierName.replace(/[^A-Z0-9]/gi, '').slice(0, 10).toUpperCase()}-${fmtDate(monday).replace(/-/g, '')}`
   const totalAmount = lines.reduce((s, l) => s + l.quantity * l.unitCost, 0)
 
   // Check if PO already exists
@@ -221,7 +197,8 @@ async function createPO(
   let po: { id: string } | null = null
 
   if (existing) {
-    po = existing
+    // Already simulated: receiving it again would add the stock twice.
+    return null
   } else {
     // Create new PO
     const { data: newPo, error: poErr } = await db
@@ -348,9 +325,8 @@ async function createAndConfirmInvoice(
   tenantId: string,
   po: CreatedPO,
   invoiceDate: Date,
-  weekNum: number,
 ): Promise<string | null> {
-  const invoiceNumber = `SIM-INV-${po.supplierName.replace(/[^A-Z0-9]/gi, '').slice(0, 10).toUpperCase()}-W${String(weekNum).padStart(2, '0')}`
+  const invoiceNumber = `SIM-INV-${po.supplierName.replace(/[^A-Z0-9]/gi, '').slice(0, 10).toUpperCase()}-${fmtDate(invoiceDate).replace(/-/g, '')}`
   const totalAmount = po.poItems.reduce((s, i) => s + i.quantity * i.unitCost, 0)
   const simulatedAt = isoAt(invoiceDate, 14)
 
@@ -449,7 +425,8 @@ async function createAndConfirmInvoice(
     }
 
     // Always write cost history entry (confirm route does this)
-    await db.from('inventory_item_cost_history').insert({
+    const { error: historyErr } = await db.from('inventory_item_cost_history').insert({
+      tenant_id: tenantId,
       inventory_item_id: item.inventoryItemId,
       previous_unit_cost: previousCost,
       new_unit_cost: item.unitCost,
@@ -460,6 +437,7 @@ async function createAndConfirmInvoice(
       changed_by: null,
       changed_at: simulatedAt,
     })
+    if (historyErr) throw new Error(`Cost history for ${item.itemName}: ${historyErr.message}`)
   }
 
   // Update PO to confirmed
@@ -483,11 +461,14 @@ async function createAndConfirmInvoice(
 
 // ─── Main ───────────────────────────────────────────────────────────
 async function main() {
-  const opts = parseArgs(process.argv)
+  const args = process.argv.slice(2)
+  const db = devServiceClient(args)
+  const tenant = await resolveTenant(db, args)
+  const opts = { ...parseArgs(process.argv), tenantId: tenant.id }
   const mondays = getMondays(opts.startDate, opts.endDate)
 
   console.log('🏭 Cafe Operations Simulation — POs, Receipts, Invoices (MOK-80)')
-  console.log(`   Tenant: ${opts.tenantId}`)
+  console.log(`   Tenant: ${tenant.slug}`)
   console.log(`   Period: ${opts.startDate} to ${opts.endDate}`)
   console.log(`   Weeks:  ${mondays.length}`)
   console.log(`   Dry run: ${opts.dryRun}`)
@@ -517,8 +498,6 @@ async function main() {
     return
   }
 
-  const db = createSupabaseServiceClient()
-
   // Load suppliers and inventory
   console.log('Loading suppliers and inventory items...')
   const suppliers = await loadSuppliers(db, opts.tenantId)
@@ -527,7 +506,7 @@ async function main() {
   // Validate all suppliers exist
   for (const name of SUPPLIER_NAMES) {
     if (!suppliers.has(name)) {
-      throw new Error(`Supplier "${name}" not found for tenant ${opts.tenantId}. Run seed migrations first.`)
+      throw new Error(`Supplier "${name}" not found for tenant ${opts.tenantId}. Run seed-drink-ingredients.ts first.`)
     }
   }
 
@@ -582,7 +561,7 @@ async function main() {
 
     // Thursday: Create and confirm invoices
     for (const po of weekPOs) {
-      const invoiceId = await createAndConfirmInvoice(db, opts.tenantId, po, thursday, weekNum)
+      const invoiceId = await createAndConfirmInvoice(db, opts.tenantId, po, thursday)
       if (invoiceId) {
         totalInvoices++
         console.log(`  ✅ Invoice confirmed: ${po.supplierName}`)
