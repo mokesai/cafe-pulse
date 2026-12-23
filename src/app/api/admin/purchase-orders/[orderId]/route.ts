@@ -3,6 +3,7 @@ import { isAdminAuthSuccess, requireAdminAuth } from '@/lib/admin/middleware'
 import type { AdminAuthSuccess } from '@/lib/admin/middleware'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getCurrentTenantId } from '@/lib/tenant/context'
+import { applyReceivedStock, resolveReceivingTarget } from '@/lib/inventory/receiving-target'
 import { canonicalStatus, canTransition, insertStatusHistory, isValidStatus } from '../status-utils'
 
 interface SupplierDetails {
@@ -404,56 +405,63 @@ export async function PATCH(
         // Update inventory levels for each item
         for (const item of orderItems as PurchaseOrderItemRow[]) {
           const itemPackSize = item.pack_size ?? item.inventory_items?.pack_size ?? 1
+          // Pieces received. quantity_received stays in pieces, which is what the PO screen shows.
           const unitQuantity = (item.quantity_ordered ?? ((item.ordered_pack_qty || 0) * itemPackSize)) || 0
+          if (!item.inventory_item_id || unitQuantity <= 0) continue
 
-          // Determine target inventory item to increment (prefer single-unit item with same Square ID)
-          let targetInventoryId = item.inventory_item_id
-          const squareId = item.inventory_items?.square_item_id || null
-          if (squareId) {
-            const { data: baseItem } = await supabase
-              .from('inventory_items')
-              .select('id')
-              .eq('square_item_id', squareId)
-              .eq('pack_size', 1)
-              .is('deleted_at', null)
-              .maybeSingle()
-            if (baseItem?.id) {
-              targetInventoryId = baseItem.id
-            }
-          }
-
-          const { error: updateError } = await supabase
-            .rpc('increment_inventory_stock', {
-              item_id: targetInventoryId,
-              quantity: unitQuantity
+          // MOK-259: tenant-scoped target. A pack row with no single sibling is counted in packs.
+          let resolved: Awaited<ReturnType<typeof resolveReceivingTarget>>
+          try {
+            resolved = await resolveReceivingTarget(supabase, tenantId, item.inventory_item_id, {
+              qty: unitQuantity,
+              unit: 'piece',
             })
+          } catch (err) {
+            console.error('Failed to resolve receiving target for PO item:', item.id, err)
+            continue
+          }
+          if (!resolved) {
+            console.warn('PO item points at an item outside this tenant or deleted; skipped', item.id)
+            continue
+          }
+          if (resolved.quantityChange <= 0) continue
 
-          if (updateError) {
+          try {
+            await applyReceivedStock(supabase, tenantId, {
+              itemId: resolved.target.id,
+              quantity: resolved.quantityChange,
+              notes: `Received from purchase order #${updatedOrder.order_number}`,
+              referenceId: orderId,
+              actorId: admin.userId ?? null,
+            })
+          } catch (updateError) {
             console.error('Failed to update inventory for item:', item.inventory_item_id, updateError)
-          } else {
-            // Ensure purchase_order_items.quantity_received reflects what was received
-            const { error: poUpdateError } = await supabase
-              .from('purchase_order_items')
-              .update({ quantity_received: unitQuantity })
-              .eq('id', item.id)
-
-            if (poUpdateError) {
-              console.warn('Failed to update quantity_received for item:', item.id, poUpdateError)
-            }
+            continue
           }
 
-          // Create stock movement record
-          await supabase
-            .from('stock_movements')
-            .insert({
-              tenant_id: tenantId,
-              inventory_item_id: targetInventoryId,
-              movement_type: 'in',
-              quantity: unitQuantity,
-              reference_type: 'purchase_order',
-              reference_id: orderId,
-              notes: `Received from purchase order #${updatedOrder.order_number}`
-            })
+          console.info(JSON.stringify({
+            tag: 'audit',
+            action: 'inventory.receive',
+            source: 'purchase_order',
+            tenant_id: tenantId,
+            actor_id: admin.userId ?? null,
+            purchase_order_id: orderId,
+            purchase_order_item_id: item.id,
+            matched_item_id: resolved.matched.id,
+            target_id: resolved.target.id,
+            pack_size: resolved.packSize,
+            quantity_change: resolved.quantityChange,
+          }))
+
+          const { error: poUpdateError } = await supabase
+            .from('purchase_order_items')
+            .update({ quantity_received: unitQuantity })
+            .eq('id', item.id)
+            .eq('tenant_id', tenantId)
+
+          if (poUpdateError) {
+            console.warn('Failed to update quantity_received for item:', item.id, poUpdateError)
+          }
         }
       }
     }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getCurrentTenantId } from '@/lib/tenant/context'
+import { applyReceivedStock, resolveReceivingTarget } from '@/lib/inventory/receiving-target'
 import { formatApiError, unexpectedError } from '@/lib/api/errors'
 
 export async function PUT(
@@ -89,67 +90,58 @@ export async function PUT(
     for (const invoiceItem of matchedItems) {
       if (!invoiceItem.matched_item_id) continue
 
-      // Fetch pack metadata for the matched item
-      const { data: invRow, error: invErr } = await supabase
-        .from('inventory_items')
-        .select('id, pack_size, square_item_id, unit_cost')
-        .eq('id', invoiceItem.matched_item_id)
-        .single()
-
-      if (invErr || !invRow) {
-        console.error('Failed to load inventory item for invoice update', invoiceItem.matched_item_id, invErr)
+      // MOK-259: tenant-scoped lookup of the matched row and its single sibling. The invoice
+      // quantity counts what the matched row is sold in (packs for a pack row).
+      const invoiceQty = Number(invoiceItem.quantity)
+      let resolved: Awaited<ReturnType<typeof resolveReceivingTarget>>
+      try {
+        resolved = await resolveReceivingTarget(supabase, tenantId, invoiceItem.matched_item_id, {
+          qty: invoiceQty,
+          unit: 'pack',
+        })
+      } catch (err) {
+        console.error('Failed to resolve receiving target for invoice line', invoiceItem.id, err)
+        continue
+      }
+      if (!resolved) {
+        console.warn('Invoice line matched an item outside this tenant or deleted; skipped', {
+          invoice_item_id: invoiceItem.id,
+          matched_item_id: invoiceItem.matched_item_id,
+        })
         continue
       }
 
-      const packSize = Number(invRow.pack_size) || 1
+      const invRow = resolved.matched
+      const packSize = resolved.packSize
+      const targetInventoryId = resolved.target.id
+      const baseCurrentUnitCost: number | null = resolved.toSingle ? Number(resolved.target.unit_cost ?? 0) : null
+      const quantityChange = resolved.quantityChange
 
-      // Prefer base (pack_size=1) with same Square ID
-      let targetInventoryId = invRow.id
-      let baseCurrentUnitCost: number | null = null
-      if (invRow.square_item_id) {
-        const { data: baseItem } = await supabase
-          .from('inventory_items')
-          .select('id, unit_cost')
-          .eq('square_item_id', invRow.square_item_id)
-          .or('pack_size.eq.1,pack_size.is.null')
-          .is('deleted_at', null)
-          .maybeSingle()
-        if (baseItem?.id) {
-          targetInventoryId = baseItem.id
-          baseCurrentUnitCost = Number(baseItem.unit_cost ?? 0)
+      if (quantityChange > 0) {
+        try {
+          await applyReceivedStock(supabase, tenantId, {
+            itemId: targetInventoryId,
+            quantity: quantityChange,
+            notes: `Invoice ${invoice.invoice_number} - ${invoice.suppliers?.name || 'Unknown Supplier'}`,
+            referenceId: invoice.id,
+            actorId: authResult.userId ?? null,
+          })
+          console.info(JSON.stringify({
+            tag: 'audit',
+            action: 'inventory.receive',
+            source: 'invoice',
+            tenant_id: tenantId,
+            actor_id: authResult.userId ?? null,
+            invoice_id: invoice.id,
+            invoice_item_id: invoiceItem.id,
+            matched_item_id: invRow.id,
+            target_id: targetInventoryId,
+            pack_size: packSize,
+            quantity_change: quantityChange,
+          }))
+        } catch (stockError) {
+          console.error('Failed to update stock for item:', targetInventoryId, stockError)
         }
-      }
-
-      const invoiceQty = Number(invoiceItem.quantity)
-      // If the matched item is a pack variant (pack_size > 1) and we're applying stock to the base item,
-      // treat the invoice quantity as number of packs and expand to units.
-      const quantityChange = (packSize > 1 && targetInventoryId !== invRow.id)
-        ? invoiceQty * packSize
-        : invoiceQty
-
-      console.log('[Invoice confirm] stock update', {
-        invoice_id: invoice.id,
-        invoice_item_id: invoiceItem.id,
-        matched_item_id: invoiceItem.matched_item_id,
-        target_inventory_id: targetInventoryId,
-        pack_size: packSize,
-        invoice_qty: invoiceQty,
-        applied_qty: quantityChange,
-        square_id: invRow.square_item_id
-      })
-
-      const { error: stockError } = await supabase
-        .rpc('update_inventory_stock', {
-          item_id: targetInventoryId,
-          quantity_change: quantityChange,
-          operation_type: 'restock',
-          notes: `Invoice ${invoice.invoice_number} - ${invoice.suppliers?.name || 'Unknown Supplier'}`
-        })
-
-      if (stockError) {
-        console.error('Failed to update stock for item:', targetInventoryId, stockError)
-      } else {
-        console.log(`✅ Updated stock for item ${targetInventoryId}: +${quantityChange}`)
       }
 
       // Optional cost refresh & history: normalize to unit cost when pack_size > 1
@@ -200,6 +192,7 @@ export async function PUT(
           .from('inventory_items')
           .update({ unit_cost: effectiveUnitCost, updated_at: effectiveTimestamp })
           .eq('id', targetInventoryId)
+          .eq('tenant_id', tenantId)
 
         if (costError) {
           console.error('Failed to update unit cost from invoice:', costError)
@@ -265,31 +258,21 @@ export async function PUT(
 
           if (roundedFeeShare <= 0) continue
 
-          // Fetch current unit_cost for this item (resolve to base item if pack variant)
-          const { data: invRow } = await supabase
-            .from('inventory_items')
-            .select('id, unit_cost, pack_size, square_item_id')
-            .eq('id', invoiceItem.matched_item_id)
-            .single()
-
-          if (!invRow) continue
-
-          let targetId = invRow.id
-          if (invRow.square_item_id) {
-            const { data: baseItem } = await supabase
-              .from('inventory_items')
-              .select('id, unit_cost')
-              .eq('square_item_id', invRow.square_item_id)
-              .or('pack_size.eq.1,pack_size.is.null')
-              .is('deleted_at', null)
-              .maybeSingle()
-            if (baseItem?.id) targetId = baseItem.id
+          // Fetch current unit_cost for this item (resolve to base item if pack variant), tenant-scoped
+          let feeTarget: Awaited<ReturnType<typeof resolveReceivingTarget>> = null
+          try {
+            feeTarget = await resolveReceivingTarget(supabase, tenantId, invoiceItem.matched_item_id, { qty: 0, unit: 'pack' })
+          } catch (err) {
+            console.error('Failed to resolve fee target for invoice line', invoiceItem.id, err)
           }
+          if (!feeTarget) continue
 
+          const targetId = feeTarget.target.id
           const { data: targetRow } = await supabase
             .from('inventory_items')
             .select('unit_cost')
             .eq('id', targetId)
+            .eq('tenant_id', tenantId)
             .single()
 
           const currentCost = Number(targetRow?.unit_cost ?? 0)
