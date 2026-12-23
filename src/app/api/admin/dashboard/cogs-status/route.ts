@@ -4,6 +4,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { getCurrentTenantId } from '@/lib/tenant/context'
 import { computeCogsStatus } from '@/lib/cogs/dashboard-status'
 import { getCostJumpItems } from '@/lib/inventory/cost-jump'
+import { loadMargins } from '@/lib/cogs/margins'
 
 // B1 / MOK-173: consolidated payload for the dashboard COGS strip — this-week vs prior-week COGS
 // (from ai_cogs_daily_summaries) and revenue (from orders), the tenant target %, the derived
@@ -104,12 +105,22 @@ export async function GET(request: NextRequest) {
     // B3 (MOK-175): count of items whose supplier cost jumped recently — a "review menu price" nudge.
     const priceReviewItems = await getCostJumpItems(supabase, tenantId)
 
+    // D4 (MOK-184): items whose COGS% is above target at today's menu price. A failure here
+    // must not take down the whole strip, so it falls back to null ("unknown").
+    let itemsAboveTargetCogs: number | null = null
+    try {
+      itemsAboveTargetCogs = (await loadMargins(supabase, tenantId)).summary.above_target
+    } catch (marginError) {
+      console.error('Failed to compute margin warnings:', marginError)
+    }
+
     return NextResponse.json({
       success: true,
       data: {
         ...status,
         openBlockExceptions: openBlockExceptions ?? 0,
         itemsNeedingPriceReview: priceReviewItems.length,
+        itemsAboveTargetCogs,
         sparkline,
         weekRange: { start: thisStartStr, end: dateStr(today) },
       },
