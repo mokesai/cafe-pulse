@@ -56,8 +56,8 @@ export default function MarginsPanel({ onOpenRecipes }: { onOpenRecipes?: () => 
             <p className="mt-1 text-sm text-gray-600">
               Square menu price against the base recipe cost. An item is flagged when its cost is more than
               {' '}<strong>{data ? `${data.targetPct}%` : 'the target'}</strong> of its price (your target COGS%).
-              Modifier costs such as oat milk or an extra shot are not included. Items sold from stock use their
-              inventory cost. Prices update when you sync the catalog from Square.
+              Modifier costs such as oat milk or an extra shot are not included. Costs are wholesale: recipe ingredients at their inventory
+              cost, or for items sold from stock, the inventory cost of one item. Prices update when you sync the catalog from Square.
             </p>
           </div>
           <button
@@ -107,7 +107,7 @@ export default function MarginsPanel({ onOpenRecipes }: { onOpenRecipes?: () => 
               <tr>
                 <th className="px-4 py-2">Item</th>
                 <th className="px-4 py-2 text-right">Price</th>
-                <th className="px-4 py-2 text-right">Cost</th>
+                <th className="px-4 py-2 text-right">Cost (wholesale)</th>
                 <th className="px-4 py-2 text-right">Margin</th>
                 <th className="px-4 py-2 text-right">COGS %</th>
                 <th className="px-4 py-2 text-right">Sold ({data.windowDays}d)</th>
@@ -123,7 +123,7 @@ export default function MarginsPanel({ onOpenRecipes }: { onOpenRecipes?: () => 
                 <tr key={r.sellable_id} data-testid="margin-row" data-status={r.status}>
                   <td className="px-4 py-2 font-medium text-gray-900">
                     {r.name}
-                    {r.cost_basis === 'stocked' && <span className="ml-2 text-xs font-normal text-gray-500">stocked</span>}
+                    {r.cost_basis === 'stocked' && <span className="ml-2 text-xs font-normal text-gray-500">cost from inventory</span>}
                   </td>
                   <td className="px-4 py-2 text-right">{money(r.price)}</td>
                   <td className="px-4 py-2 text-right">{money(r.recipe_cost)}</td>
