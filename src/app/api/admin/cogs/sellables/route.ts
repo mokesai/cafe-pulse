@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { getCurrentTenantId } from '@/lib/tenant/context'
+import { auditCogs, rejectForeignRefs } from '@/lib/cogs/tenant-refs'
 
 function normalizeText(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
@@ -59,6 +60,8 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = createServiceClient()
+  const foreign = await rejectForeignRefs(supabase, tenantId, { cogs_products: [productId] })
+  if (foreign) return foreign
   const { data, error } = await supabase
     .from('cogs_sellables')
     .insert([{
@@ -75,5 +78,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: error?.message ?? 'Failed to create sellable' }, { status: 500 })
   }
 
+  auditCogs('cogs.sellable.create', tenantId, authResult.userId, { sellable_id: data.id, product_id: productId })
   return NextResponse.json({ sellable: data })
 }

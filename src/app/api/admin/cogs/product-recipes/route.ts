@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { getCurrentTenantId } from '@/lib/tenant/context'
+import { auditCogs, rejectForeignRefs } from '@/lib/cogs/tenant-refs'
 
 function normalizeText(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
@@ -123,6 +124,8 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = createServiceClient()
+  const foreign = await rejectForeignRefs(supabase, tenantId, { cogs_products: [productId], inventory_items: lines.map(l => l.inventory_item_id) })
+  if (foreign) return foreign
 
   const { data: recipe, error: recipeError } = await supabase
     .from('cogs_product_recipes')
@@ -158,5 +161,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: `Failed to create recipe lines: ${linesError.message}` }, { status: 500 })
   }
 
+  auditCogs('cogs.product_recipe.create', tenantId, authResult.userId, { recipe_id: recipe.id, product_id: productId, line_count: lines.length })
   return NextResponse.json({ recipeId: recipe.id })
 }

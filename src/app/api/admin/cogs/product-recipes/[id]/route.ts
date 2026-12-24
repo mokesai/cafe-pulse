@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { getCurrentTenantId } from '@/lib/tenant/context'
+import { auditCogs, rejectForeignRefs } from '@/lib/cogs/tenant-refs'
 
 interface RouteContext {
   params: Promise<{ id: string }>
@@ -128,6 +129,8 @@ export async function PUT(request: NextRequest, context: RouteContext) {
   }
 
   const supabase = createServiceClient()
+  const foreign = await rejectForeignRefs(supabase, tenantId, { inventory_items: lines.map(l => l.inventory_item_id) })
+  if (foreign) return foreign
 
   const { data: existing, error: existingError } = await supabase
     .from('cogs_product_recipes')
@@ -183,5 +186,6 @@ export async function PUT(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: insertError.message }, { status: 500 })
   }
 
+  auditCogs('cogs.product_recipe.update', tenantId, authResult.userId, { recipe_id: id, line_count: lines.length })
   return NextResponse.json({ success: true })
 }

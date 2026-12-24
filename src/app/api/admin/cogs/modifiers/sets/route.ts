@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { getCurrentTenantId } from '@/lib/tenant/context'
+import { auditCogs } from '@/lib/cogs/tenant-refs'
 
 function normalizeText(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
@@ -68,5 +69,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: error?.message ?? 'Failed to create modifier set' }, { status: 500 })
   }
 
+  auditCogs('cogs.modifier_set.create', tenantId, authResult.userId, { modifier_set_id: data.id })
   return NextResponse.json({ modifierSet: data })
 }

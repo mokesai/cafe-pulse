@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { getCurrentTenantId } from '@/lib/tenant/context'
+import { auditCogs } from '@/lib/cogs/tenant-refs'
 
 type PeriodType = 'weekly' | 'monthly' | 'annual' | 'custom'
 
@@ -84,5 +85,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: error?.message ?? 'Failed to create period' }, { status: 500 })
   }
 
+  auditCogs('cogs.period.create', tenantId, authResult.userId, { period_id: data.id })
   return NextResponse.json({ period: data })
 }
