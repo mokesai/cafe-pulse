@@ -1,12 +1,14 @@
 /**
- * MOK-246: repair recipe lines that point at another tenant's inventory item.
+ * MOK-246: repair recipe lines whose tenant_id disagrees with what they point at.
  *
- * Before the same-tenant trigger (migration 20261224140000), recipe lines could reference any
- * tenant's inventory. For each such line in cogs_product_recipe_lines,
- * cogs_modifier_option_recipe_lines and cogs_sellable_recipe_override_ops, this looks for a
- * live item of the line's own tenant with the same name (case-insensitive) and pack size.
- * - One match: the line is moved to it.
- * - No match, or several: the line is reported and left alone.
+ * Before the same-tenant trigger (migration 20261224140000), a recipe line could carry a
+ * tenant_id different from its recipe's and its inventory item's. For each line in
+ * cogs_product_recipe_lines, cogs_modifier_option_recipe_lines and
+ * cogs_sellable_recipe_override_ops:
+ * - If the parent (recipe or override) and every inventory item the line uses belong to one
+ *   tenant, and only the line's tenant_id differs, the line's tenant_id is set to that tenant.
+ *   What the line points at is not changed.
+ * - Any other mix (the parent and the items disagree) is reported for a person and left alone.
  *
  * Dry run by default. Prints the target project before doing anything.
  *
@@ -16,13 +18,16 @@ import { readFileSync } from 'node:fs'
 import { parse } from 'dotenv'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 
-type Item = { id: string; tenant_id: string; item_name: string; pack_size: number | null; deleted_at: string | null }
-type Fix = { table: string; rowId: string; column: string; tenantId: string; from: Item; to: Item | null; reason?: string }
+type Spec = { table: string; parentTable: string; parentColumn: string; itemColumns: string[] }
+type Finding = { table: string; rowId: string; lineTenant: string; parentTenant: string | null; itemTenants: string[]; fixTo: string | null }
 
-const TABLES: Array<{ table: string; columns: string[] }> = [
-  { table: 'cogs_product_recipe_lines', columns: ['inventory_item_id'] },
-  { table: 'cogs_modifier_option_recipe_lines', columns: ['inventory_item_id'] },
-  { table: 'cogs_sellable_recipe_override_ops', columns: ['target_inventory_item_id', 'new_inventory_item_id'] },
+const SPECS: Spec[] = [
+  { table: 'cogs_product_recipe_lines', parentTable: 'cogs_product_recipes', parentColumn: 'recipe_id', itemColumns: ['inventory_item_id'] },
+  { table: 'cogs_modifier_option_recipe_lines', parentTable: 'cogs_modifier_option_recipes', parentColumn: 'recipe_id', itemColumns: ['inventory_item_id'] },
+  {
+    table: 'cogs_sellable_recipe_override_ops', parentTable: 'cogs_sellable_recipe_overrides', parentColumn: 'override_id',
+    itemColumns: ['target_inventory_item_id', 'new_inventory_item_id'],
+  },
 ]
 
 function client(args: string[]): { db: SupabaseClient; ref: string } {
@@ -46,7 +51,10 @@ async function all<T>(db: SupabaseClient, table: string, select: string): Promis
   }
 }
 
-const key = (tenantId: string, name: string, pack: number | null) => `${tenantId}|${name.trim().toLowerCase()}|${pack && pack > 1 ? pack : 1}`
+async function tenantMap(db: SupabaseClient, table: string): Promise<Map<string, string>> {
+  const rows = await all<{ id: string; tenant_id: string }>(db, table, 'id, tenant_id')
+  return new Map(rows.map(r => [r.id, r.tenant_id]))
+}
 
 async function main() {
   const args = process.argv.slice(2)
@@ -54,50 +62,48 @@ async function main() {
   const { db, ref } = client(args)
   console.log(`Project ${ref}. ${apply ? 'APPLYING changes' : 'Dry run: nothing is written'}`)
 
-  const items = await all<Item>(db, 'inventory_items', 'id, tenant_id, item_name, pack_size, deleted_at')
-  const byId = new Map(items.map(i => [i.id, i]))
-  const byKey = new Map<string, Item[]>()
-  for (const i of items) {
-    if (i.deleted_at) continue
-    const k = key(i.tenant_id, i.item_name, i.pack_size)
-    byKey.set(k, [...(byKey.get(k) ?? []), i])
-  }
+  const slugs = new Map((await all<{ id: string; slug: string }>(db, 'tenants', 'id, slug')).map(t => [t.id, t.slug]))
+  const slug = (id: string | null) => (id ? slugs.get(id) ?? id : 'missing')
+  const itemTenant = await tenantMap(db, 'inventory_items')
 
-  const fixes: Fix[] = []
-  for (const { table, columns } of TABLES) {
-    const rows = await all<Record<string, string | null>>(db, table, `id, tenant_id, ${columns.join(', ')}`)
+  const findings: Finding[] = []
+  for (const spec of SPECS) {
+    const parentTenant = await tenantMap(db, spec.parentTable)
+    const rows = await all<Record<string, string | null>>(db, spec.table, `id, tenant_id, ${spec.parentColumn}, ${spec.itemColumns.join(', ')}`)
     for (const row of rows) {
-      for (const column of columns) {
-        const ref = row[column]
-        if (!ref) continue
-        const from = byId.get(ref)
-        if (!from || from.tenant_id === row.tenant_id) continue
-        const matches = byKey.get(key(row.tenant_id as string, from.item_name, from.pack_size)) ?? []
-        fixes.push({
-          table, rowId: row.id as string, column, tenantId: row.tenant_id as string, from,
-          to: matches.length === 1 ? matches[0] : null,
-          reason: matches.length === 0 ? 'no same-name item in this tenant' : matches.length > 1 ? `${matches.length} same-name items` : undefined,
-        })
-      }
+      const lineTenant = row.tenant_id as string
+      const parent = parentTenant.get(row[spec.parentColumn] as string) ?? null
+      const items = spec.itemColumns.map(c => row[c]).filter((v): v is string => !!v).map(id => itemTenant.get(id) ?? 'missing')
+      const all = [parent, ...items]
+      if (all.every(t => t === lineTenant)) continue
+      const others = new Set(all)
+      const agreed = others.size === 1 && parent && parent !== 'missing' ? parent : null
+      findings.push({ table: spec.table, rowId: row.id as string, lineTenant, parentTenant: parent, itemTenants: items, fixTo: agreed })
     }
   }
 
-  const fixable = fixes.filter(f => f.to)
-  const stuck = fixes.filter(f => !f.to)
-  console.log(`Cross-tenant references: ${fixes.length}. Fixable: ${fixable.length}. Need a person: ${stuck.length}.`)
-  const summary = new Map<string, number>()
-  for (const f of fixable) summary.set(`${f.table}.${f.column}: ${f.from.item_name}`, (summary.get(`${f.table}.${f.column}: ${f.from.item_name}`) ?? 0) + 1)
-  for (const [k, n] of summary) console.log(`  ${k} × ${n}`)
-  for (const f of stuck) console.log(`  STUCK ${f.table}.${f.column} row ${f.rowId}: ${f.from.item_name} (${f.reason})`)
+  const fixable = findings.filter(f => f.fixTo)
+  const stuck = findings.filter(f => !f.fixTo)
+  console.log(`Lines whose tenant disagrees with what they point at: ${findings.length}. Fixable: ${fixable.length}. Need a person: ${stuck.length}.`)
+
+  const groups = new Map<string, number>()
+  for (const f of fixable) {
+    const k = `${f.table}: tenant ${slug(f.lineTenant)} → ${slug(f.fixTo)} (recipe and items are ${slug(f.fixTo)})`
+    groups.set(k, (groups.get(k) ?? 0) + 1)
+  }
+  for (const [k, n] of groups) console.log(`  ${k} × ${n}`)
+  for (const f of stuck) {
+    console.log(`  NEEDS A PERSON ${f.table} row ${f.rowId}: line ${slug(f.lineTenant)}, parent ${slug(f.parentTenant)}, items ${f.itemTenants.map(slug).join('/')}`)
+  }
 
   if (!apply || fixable.length === 0) return
   let done = 0
   for (const f of fixable) {
-    const { error } = await db.from(f.table).update({ [f.column]: f.to!.id }).eq('id', f.rowId).eq('tenant_id', f.tenantId)
+    const { error } = await db.from(f.table).update({ tenant_id: f.fixTo }).eq('id', f.rowId).eq('tenant_id', f.lineTenant)
     if (error) console.error(`  failed ${f.table} ${f.rowId}: ${error.message}`)
     else done++
   }
-  console.log(JSON.stringify({ tag: 'audit', action: 'cogs.repair_cross_tenant_lines', project: ref, fixed: done, stuck: stuck.length }))
+  console.log(JSON.stringify({ tag: 'audit', action: 'cogs.repair_line_tenant', project: ref, fixed: done, needs_person: stuck.length }))
 }
 
 main().catch(err => {
