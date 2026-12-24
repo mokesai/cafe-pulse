@@ -549,7 +549,7 @@ export async function processSalesOrders(
   supabase: SupabaseClient,
   tenantId: string,
   orders: SquareOrder[],
-  opts: { syncRunId: string; sinceTimestamp?: string | null; dryRun?: boolean; deadlineMs?: number },
+  opts: { syncRunId: string; sinceTimestamp?: string | null; dryRun?: boolean; deadlineMs?: number; actorId?: string | null },
 ): Promise<{ metrics: SyncMetrics; latestOrderedAt?: string }> {
   const dryRun = Boolean(opts.dryRun)
   const sinceTimestamp = opts.sinceTimestamp ?? null
@@ -706,7 +706,9 @@ export async function processSalesOrders(
           tag: 'audit',
           action: 'inventory.recipe_depletion',
           tenant_id: tenantId,
-          actor_id: null,
+          actor_id: opts.actorId ?? null,
+          source: opts.actorId ? 'manual' : 'scheduled',
+          sync_run_id: opts.syncRunId,
           square_order_id: order.id,
           sales_transaction_id: transactionResult.id,
           movements_requested: lineMovements.length,
@@ -793,6 +795,7 @@ export async function runSalesSync(
       sinceTimestamp,
       dryRun,
       deadlineMs: opts.deadlineMs,
+      actorId: opts.adminId ?? null,
     })
     metrics.nextCursor = cursor ?? null
 

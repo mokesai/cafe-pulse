@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { getCurrentTenantId } from '@/lib/tenant/context'
+import { auditCogs } from '@/lib/cogs/tenant-refs'
 
 function roundMoney(value: number) {
   return Math.round(value * 100) / 100
@@ -192,6 +193,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
       return NextResponse.json({ error: `Failed to close period: ${closeError.message}` }, { status: 500 })
     }
 
+    auditCogs('cogs.period.close', tenantId, authResult.userId, { period_id: period.id, periodic_cogs: periodicCogsValue })
     return NextResponse.json({
       success: true,
       periodId: period.id,
