@@ -69,6 +69,15 @@ describe('connectSquareCredentials (MOK-256)', () => {
     expect(await merchantOf(B.id)).toBeNull()
   })
 
+  it('saves again over existing credentials without renaming the Vault secrets', async () => {
+    lookup.fn.mockResolvedValue({ ok: true, merchantId: 'MA' + suffix })
+    expect(await connectSquareCredentials(A.id, form('tok2-' + suffix))).toEqual({ success: true })
+    const { data } = await db.rpc('get_tenant_square_credentials_internal', { p_tenant_id: A.id })
+    expect(data?.[0]?.access_token).toBe('tok2-' + suffix)
+    // Restore the first token so later tests can compare against it.
+    expect(await connectSquareCredentials(A.id, form())).toEqual({ success: true })
+  })
+
   it('rejects a token Square refuses and changes nothing', async () => {
     lookup.fn.mockResolvedValue({ ok: false, reason: 'rejected', message: 'Square rejected this access token for the sandbox environment.' })
     const res = await connectSquareCredentials(A.id, form('bad-token'))
