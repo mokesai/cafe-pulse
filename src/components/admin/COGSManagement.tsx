@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Download, RefreshCw } from 'lucide-react'
+import AiRecipeReview from '@/components/admin/cogs/AiRecipeReview'
+import MarginsPanel from '@/components/admin/cogs/MarginsPanel'
 
 type PeriodType = 'weekly' | 'monthly' | 'annual' | 'custom'
 type PeriodStatus = 'open' | 'closed'
@@ -148,7 +150,12 @@ function toInventoryItem(value: unknown): InventoryItem | null {
 }
 
 export default function COGSManagement() {
-  const [activeTab, setActiveTab] = useState<'periods' | 'catalog' | 'recipes' | 'modifiers'>('periods')
+  const [activeTab, setActiveTab] = useState<'periods' | 'catalog' | 'recipes' | 'modifiers' | 'margins'>('periods')
+  // MOK-184: the dashboard links to ?tab=margins.
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab')
+    if (tab === 'margins' || tab === 'recipes' || tab === 'catalog' || tab === 'modifiers') setActiveTab(tab)
+  }, [])
   const [periods, setPeriods] = useState<CogsPeriod[]>([])
   const [loadingPeriods, setLoadingPeriods] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -954,7 +961,19 @@ export default function COGSManagement() {
         >
           Base Recipes
         </button>
+        <button
+          type="button"
+          className={activeTab === 'margins'
+            ? 'rounded-md bg-gray-900 px-3 py-2 text-sm font-semibold text-white'
+            : 'rounded-md bg-white px-3 py-2 text-sm font-semibold text-gray-900 ring-1 ring-gray-200 hover:bg-gray-50'
+          }
+          onClick={() => setActiveTab('margins')}
+        >
+          Margins
+        </button>
       </div>
+
+      {activeTab === 'margins' && <MarginsPanel onOpenRecipes={() => setActiveTab('recipes')} />}
 
       {activeTab === 'periods' && (
         <>
@@ -1411,6 +1430,7 @@ export default function COGSManagement() {
 
       {activeTab === 'recipes' && (
         <div className="space-y-6">
+          <AiRecipeReview />
           <div className="rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
             <div className="flex items-center justify-between gap-4">
               <div>

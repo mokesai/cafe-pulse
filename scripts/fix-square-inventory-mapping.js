@@ -40,14 +40,9 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { createClient } = require('@supabase/supabase-js')
-const stringSimilarity = require('string-similarity')
+const stringSimilarity = require('./utils/string-similarity')
 
-let fetchFn
-if (typeof globalThis.fetch === 'undefined') {
-  fetchFn = require('node-fetch')
-} else {
-  fetchFn = globalThis.fetch
-}
+const fetchFn = globalThis.fetch
 
 require('dotenv').config({ path: '.env.local' })
 require('dotenv').config({ path: '.env' })

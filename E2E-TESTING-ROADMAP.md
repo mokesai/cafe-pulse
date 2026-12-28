@@ -12,7 +12,7 @@ We've established Playwright E2E testing framework on staging.cafepulse.org. Thi
 - Test suite: `e2e/invoice-pipeline.spec.ts` (baseline tests)
 - NPM scripts: `test:e2e`, `test:e2e:ui`, `test:e2e:debug`, `test:e2e:staging`
 
-✅ **Test Accounts (all password: `TestPassword123!`)**
+✅ **Test Accounts** (passwords are in the team password manager, never in this repo)
 - Platform Admin: `lloyd.ops@agentmail.to`
 - Tenant Admin: `wanda.dev@example.com`
 - Admin: `milli.design@example.com`
@@ -222,7 +222,7 @@ Wire up automated test execution.
 
 - **Framework:** Playwright (Chrome, Firefox, WebKit)
 - **Test environment:** staging.cafepulse.org
-- **Test accounts:** 5 roles, all password `TestPassword123!`
+- **Test accounts:** 5 roles (passwords in the team password manager)
 - **Fixtures:** Database migrations (idempotent, reproducible)
 - **CI/CD:** GitHub Actions (auto-run on PR to staging)
 - **Reporting:** HTML reports, PR checks, artifacts

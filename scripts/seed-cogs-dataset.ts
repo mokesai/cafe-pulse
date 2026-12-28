@@ -18,6 +18,7 @@
  */
 import { config } from 'dotenv'
 import { resolve } from 'path'
+import { randomBytes } from 'crypto'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 
 config({ path: resolve(process.cwd(), '.env.local') })
@@ -25,7 +26,13 @@ config({ path: resolve(process.cwd(), '.env.local') })
 const DEV_PROJECT_REF = 'ettmabcwfhidcpapphgm'
 const DEMO_SLUG = 'cogs-demo'
 const DEMO_ADMIN_EMAIL = 'cogs-demo+admin@cafepulse.test'
-const DEMO_ADMIN_PASSWORD = 'CogsDemo!2026'
+// MOK-242: never hard-code this password; the repo is public. Set
+// COGS_DEMO_ADMIN_PASSWORD, or a random one is generated and shown once.
+function demoAdminPassword(): { password: string; generated: boolean } {
+  const fromEnv = process.env.COGS_DEMO_ADMIN_PASSWORD
+  if (fromEnv) return { password: fromEnv, generated: false }
+  return { password: randomBytes(18).toString('base64url'), generated: true }
+}
 const PRICE_VARIANCE_THRESHOLD_PCT = 10 // mirrors the tenant default
 
 // ── deterministic PRNG so re-runs produce identical values ───────────────────
@@ -177,9 +184,10 @@ async function ensureAdmin(supabase: SupabaseClient, tenantId: string): Promise<
     .maybeSingle()
   if (membership?.user_id) return membership.user_id
 
+  const { password, generated } = demoAdminPassword()
   const { data: created, error: createErr } = await supabase.auth.admin.createUser({
     email: DEMO_ADMIN_EMAIL,
-    password: DEMO_ADMIN_PASSWORD,
+    password,
     email_confirm: true,
   })
   if (createErr || !created.user) {
@@ -187,7 +195,10 @@ async function ensureAdmin(supabase: SupabaseClient, tenantId: string): Promise<
     return null
   }
   await supabase.from('tenant_memberships').insert({ tenant_id: tenantId, user_id: created.user.id, role: 'admin' })
-  console.log(`✓ Created demo admin ${DEMO_ADMIN_EMAIL} / ${DEMO_ADMIN_PASSWORD}`)
+  console.log(`✓ Created demo admin ${DEMO_ADMIN_EMAIL}`)
+  if (generated) {
+    console.log(`  Generated password (shown once; store it in the password manager): ${password}`)
+  }
   return created.user.id
 }
 
@@ -605,7 +616,7 @@ async function main(): Promise<void> {
   console.log('\n✅ Seed complete:')
   console.table(result)
   console.log(`\nDemo tenant: slug='${DEMO_SLUG}' id=${tenantId}`)
-  console.log(`Demo admin:  ${DEMO_ADMIN_EMAIL} / ${DEMO_ADMIN_PASSWORD}`)
+  console.log(`Demo admin:  ${DEMO_ADMIN_EMAIL} (password in the password manager)`)
   console.log('Cluster-A cases seeded: A2 (Coke Zero two package_labels), A3 (Muffin 3pk $5.00/3), A1 (info+block variances).\n')
 }
 

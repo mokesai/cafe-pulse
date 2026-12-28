@@ -140,6 +140,8 @@ const TENANT_CHILD_TABLES = [
   'cogs_modifier_option_recipe_lines',
   'cogs_sellable_recipe_override_ops',
   'cogs_sellable_aliases',
+  // MOK-184: menu prices reference cogs_sellables
+  'cogs_sellable_prices',
   'cogs_product_recipes',
   'cogs_modifier_option_recipes',
   'cogs_sellable_recipe_overrides',

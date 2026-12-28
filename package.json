@@ -38,6 +38,7 @@
     "import-cogs-recipes": "node scripts/import-cogs-recipes-from-sheets.js",
     "import-cogs-product-codes": "node scripts/import-cogs-product-codes-from-sheets.js",
     "estimate-sim-recipes": "npx tsx scripts/estimate-sim-recipes.ts",
+    "approve-sim-recipes": "npx tsx scripts/approve-sim-recipes.ts",
     "simulate-cogs-sales": "npx tsx scripts/simulate-cogs-sales.ts",
     "seed-cogs-demo": "npx tsx scripts/seed-cogs-dataset.ts",
     "export-cogs-product-codes-template": "node scripts/export-cogs-product-code-mapping-template.js",
@@ -46,6 +47,7 @@
     "db:migrate": "npx supabase db push",
     "db:reset": "npx supabase db reset",
     "db:generate": "npx supabase gen types typescript --local",
+    "db:schema-doc": "node scripts/generate-schema-doc.mjs",
     "db:link": "npx supabase link",
     "test:ai": "node scripts/test-ai-invoice-parsing.js",
     "spike:mok-110": "npx tsx scripts/spike-mok-110/run.ts"
@@ -71,7 +73,6 @@
     "js-yaml": "^4.1.0",
     "lucide-react": "^0.525.0",
     "next": "^15.5.7",
-    "node-fetch": "^3.3.2",
     "openai": "^6.33.0",
     "pdf-lib": "^1.17.1",
     "pdf2json": "^3.2.0",
@@ -85,7 +86,6 @@
     "react-square-web-payments-sdk": "^3.2.4-beta.1",
     "resend": "^4.8.0",
     "square": "^43.0.0",
-    "string-similarity": "^4.0.4",
     "tailwind-merge": "^3.3.1",
     "tesseract.js": "^6.0.1",
     "zod": "^4.0.5"

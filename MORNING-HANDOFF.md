@@ -28,7 +28,7 @@ Tested end-to-end with real invoice upload:
 
 ### E2E Testing Framework ✅ READY
 - Playwright configured (Chrome, Firefox, WebKit)
-- Test accounts created: 5 roles, all password `TestPassword123!`
+- Test accounts created: 5 roles (passwords in the team password manager)
 - Auth fixtures + role-based access
 - Initial test suite baseline
 - NPM scripts: `npm run test:e2e`, `test:e2e:ui`, `test:e2e:debug`, `test:e2e:staging`
@@ -78,13 +78,13 @@ Wanda should:
 **Deployment:** Vercel (auto-deploys on push to staging)
 
 ### Test Accounts
-| Role | Email | Password |
-|------|-------|----------|
-| Platform Admin | lloyd.ops@agentmail.to | TestPassword123! |
-| Tenant Admin | wanda.dev@example.com | TestPassword123! |
-| Admin | milli.design@example.com | TestPassword123! |
-| Staff | jesse.business@example.com | TestPassword123! |
-| Customer | marvin.marketing@example.com | TestPassword123! |
+| Role | Email |
+|------|-------|
+| Platform Admin | lloyd.ops@agentmail.to |
+| Tenant Admin | wanda.dev@example.com |
+| Admin | milli.design@example.com |
+| Staff | jesse.business@example.com |
+| Customer | marvin.marketing@example.com |
 
 ### Running Tests Locally
 ```bash

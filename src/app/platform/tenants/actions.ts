@@ -5,6 +5,7 @@ import { isPlatformAdmin, type PlatformAdminInfo } from '@/lib/platform/auth';
 import { EmailService } from '@/lib/email/service';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
+import { fetchMerchantId, type SquareEnvironment } from '@/lib/square/merchant';
 
 export type ActionState = {
   errors?: {
@@ -231,8 +232,30 @@ export async function connectSquareCredentials(
     return { errors: { _form: ['All three fields are required'] } };
   }
 
-  const environment = process.env.SQUARE_ENVIRONMENT || 'sandbox';
+  const environment: SquareEnvironment =
+    process.env.SQUARE_ENVIRONMENT === 'production' ? 'production' : 'sandbox';
   const supabase = createServiceClient();
+
+  // MOK-256: webhooks find the tenant by merchant id, so store the real one.
+  // This also proves the token works before anything is saved.
+  const lookup = await fetchMerchantId(accessToken.trim(), environment);
+  if (!lookup.ok) {
+    return { errors: { _form: [lookup.message] } };
+  }
+  const merchantId = lookup.merchantId;
+
+  const { data: otherTenants, error: dupError } = await supabase
+    .from('tenants')
+    .select('id')
+    .eq('square_merchant_id', merchantId)
+    .neq('id', tenantId)
+    .limit(1);
+  if (dupError) {
+    return { errors: { _form: ['Failed to check the Square merchant: ' + dupError.message] } };
+  }
+  if (otherTenants && otherTenants.length > 0) {
+    return { errors: { _form: ['This Square account is already connected to another tenant.'] } };
+  }
 
   // Store access token in Vault via the internal RPC
   const { error: rpcError } = await supabase.rpc(
@@ -240,9 +263,9 @@ export async function connectSquareCredentials(
     {
       p_tenant_id: tenantId,
       p_environment: environment,
-      p_access_token: accessToken,
+      p_access_token: accessToken.trim(),
       p_refresh_token: environment === 'sandbox' ? 'sandbox-no-refresh' : 'pending-oauth-refresh',
-      p_merchant_id: 'manual-entry',
+      p_merchant_id: merchantId,
       p_expires_at: environment === 'sandbox' ? '2099-12-31T23:59:59Z' : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
     }
   );
@@ -264,6 +287,28 @@ export async function connectSquareCredentials(
   if (updateError) {
     return { errors: { _form: ['Failed to update tenant: ' + updateError.message] } };
   }
+
+  // Optional: blank keeps the current webhook signature key.
+  const webhookKey = ((formData.get('webhook_signature_key') as string | null) ?? '').trim();
+  if (webhookKey) {
+    const { error: keyError } = await supabase.rpc('store_square_webhook_key_internal', {
+      p_tenant_id: tenantId,
+      p_webhook_signature_key: webhookKey,
+    });
+    if (keyError) {
+      return { errors: { _form: ['Credentials saved, but the webhook signature key failed: ' + keyError.message] } };
+    }
+  }
+
+  console.log(JSON.stringify({
+    tag: 'audit',
+    action: 'platform.square_credentials.connect',
+    tenant_id: tenantId,
+    actor_id: auth.userId,
+    environment,
+    merchant_id: merchantId,
+    webhook_key_updated: !!webhookKey,
+  }));
 
   revalidatePath('/platform/tenants');
   revalidatePath(`/platform/tenants/${tenantId}`);

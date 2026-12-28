@@ -77,6 +77,16 @@ describe('recipe resolver (MOK-179)', () => {
     expect(5 - moves[0].quantity).toBeCloseTo(4.336, 3)
   })
 
+  it('dates the depletion at the sale time when given (MOK-262)', () => {
+    const d = data()
+    d.inventoryById.set('milk', inv('milk', { unit_type: 'gallon', unit_cost: 4 }))
+    const r = resolveSaleLine(d, { sellableKey: 'VAR_LATTE', soldQty: 1, modifiers: [], at })
+    const ctx = { salesTransactionItemId: 'l', orderId: 'o', lineName: 'Latte' }
+    expect(buildDepletionMovements(d, r.ingredients, ctx)[0]).not.toHaveProperty('created_at')
+    const [dated] = buildDepletionMovements(d, r.ingredients, { ...ctx, occurredAt: '2026-11-03T09:15:00Z' })
+    expect(dated.created_at).toBe('2026-11-03T09:15:00Z')
+  })
+
   it('picks the recipe in effect at the sale time', () => {
     const list = data().recipesByProduct.get('p-latte')
     expect(resolveEffective(list, new Date('2026-03-01T00:00:00Z'))?.id).toBe('r-old')
@@ -181,5 +191,27 @@ describe('depletion movements (MOK-179)', () => {
     d.inventoryById.set('croissant-1', inv('croissant-1', { pack_size: 1, square_variation_id: 'VAR_CROISSANT' }))
     expect(stockRowFor(d, 'croissant-4pk')).toBe('croissant-1')
     expect(stockRowFor(d, 'milk')).toBe('milk')
+  })
+
+  it('takes a fraction of a case from a pack row with no single row', () => {
+    const d = data()
+    d.inventoryById.set('clam-case', inv('clam-case', { pack_size: 100, unit_cost: 0.25, square_item_id: 'manual-clam' }))
+    const [m] = buildDepletionMovements(
+      d,
+      [{ inventory_item_id: 'clam-case', quantity: 1, unit_cost: 0.25, source: 'recipe' }],
+      { salesTransactionItemId: 'l', orderId: 'o', lineName: 'Panini' },
+    )
+    expect(m.inventory_item_id).toBe('clam-case')
+    expect(m.quantity).toBe(0.01)
+    expect(m.unit_cost).toBe(25)
+  })
+})
+
+describe('grams (MOK-180)', () => {
+  it('converts grams against lb and weight oz, and refuses grams against volume', () => {
+    expect(convertQty(18, 'g', 'lb')).toBeCloseTo(0.039683, 6)
+    expect(convertQty(1, 'lb', 'g')).toBeCloseTo(453.59237, 5)
+    expect(convertQty(28.349523125, 'g', 'oz')).toBeCloseTo(1, 10)
+    expect(convertQty(10, 'g', 'ml')).toBeNull()
   })
 })

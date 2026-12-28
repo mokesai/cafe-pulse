@@ -6,6 +6,7 @@
 
 import { test as setup } from '@playwright/test'
 import path from 'path'
+import { credentialsFromEnv } from '../../e2e/fixtures/credentials'
 
 export const STORAGE_STATE = path.join(__dirname, '.auth/owner.json')
 
@@ -20,8 +21,9 @@ setup('authenticate as test owner', async ({ page }) => {
   // Wait for the form to be ready
   await page.locator('input[type="email"]').waitFor({ timeout: 10000 })
 
-  await page.locator('input[type="email"]').fill('test-owner@cafe-pulse.test')
-  await page.locator('input[type="password"]').fill('TestOwner123!')
+  const owner = credentialsFromEnv('TEST_TENANT_OWNER')
+  await page.locator('input[type="email"]').fill(owner.email)
+  await page.locator('input[type="password"]').fill(owner.password)
 
   console.log('Submitting login form...')
   await page.locator('button[type="submit"]').first().click()

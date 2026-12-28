@@ -110,6 +110,7 @@ export default async function TenantDetailPage({
         currentApplicationId={tenant.square_application_id}
         currentLocationId={tenant.square_location_id}
         currentMerchantId={tenant.square_merchant_id}
+        hasWebhookKey={!!tenant.square_webhook_key_vault_id}
       />
 
       {/* Branding */}

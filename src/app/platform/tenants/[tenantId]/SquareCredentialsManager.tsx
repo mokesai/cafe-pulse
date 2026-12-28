@@ -11,6 +11,7 @@ interface SquareCredentialsManagerProps {
   currentApplicationId: string | null
   currentLocationId: string | null
   currentMerchantId: string | null
+  hasWebhookKey: boolean
 }
 
 export function SquareCredentialsManager({
@@ -19,6 +20,7 @@ export function SquareCredentialsManager({
   currentApplicationId,
   currentLocationId,
   currentMerchantId,
+  hasWebhookKey,
 }: SquareCredentialsManagerProps) {
   const [editing, setEditing] = useState(false)
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
@@ -86,6 +88,10 @@ export function SquareCredentialsManager({
             <dt className="text-sm text-gray-500">Access Token</dt>
             <dd className="text-sm">{isConfigured ? <span className="text-green-600">Stored in Vault</span> : <span className="text-gray-400">Not configured</span>}</dd>
           </div>
+          <div>
+            <dt className="text-sm text-gray-500">Webhook Signature Key</dt>
+            <dd className="text-sm">{hasWebhookKey ? <span className="text-green-600">Stored in Vault</span> : <span className="text-amber-600">Not set: Square webhooks are rejected</span>}</dd>
+          </div>
         </dl>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-3">
@@ -120,6 +126,8 @@ export function SquareCredentialsManager({
             <Input
               id="access_token"
               name="access_token"
+              type="password"
+              autoComplete="off"
               placeholder="EAAAl..."
               required
             />
@@ -136,6 +144,21 @@ export function SquareCredentialsManager({
               defaultValue={currentLocationId || ''}
               required
             />
+          </div>
+          <div>
+            <label htmlFor="webhook_signature_key" className="block text-sm font-medium text-gray-700 mb-1">
+              Webhook Signature Key <span className="font-normal text-gray-500">(optional)</span>
+            </label>
+            <Input
+              id="webhook_signature_key"
+              name="webhook_signature_key"
+              type="password"
+              autoComplete="off"
+              placeholder={hasWebhookKey ? 'Leave blank to keep the current key' : 'From your webhook subscription in Square'}
+            />
+            <p className="text-xs text-gray-500 mt-1">
+              Square signs each webhook with this key. Without it, webhooks for this tenant are rejected.
+            </p>
           </div>
           {status === 'error' && error && (
             <p className="text-red-600 text-sm">{error}</p>

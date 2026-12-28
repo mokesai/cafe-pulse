@@ -1,5 +1,6 @@
 import { test as base } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { credentialsFromEnv } from './credentials';
 
 /**
  * Authentication fixtures for E2E tests
@@ -18,11 +19,8 @@ export const test = base.extend<AuthenticatedFixtures>({
     // Wait for login form to be ready
     await page.waitForSelector('input[type="email"]', { timeout: 10000 });
     
-    // Login with test credentials
-    // Test account: tenant admin for bigcafe
-    // Password: TestPassword123! (set in database migration)
-    const testEmail = process.env.TEST_EMAIL || 'wanda.dev@example.com';
-    const testPassword = process.env.TEST_PASSWORD || 'TestPassword123!';
+    // Credentials come from the environment only (see ./credentials.ts)
+    const { email: testEmail, password: testPassword } = credentialsFromEnv('TEST', 'TEST_TENANT_ADMIN');
     
     await page.fill('input[type="email"]', testEmail);
     await page.fill('input[type="password"]', testPassword);

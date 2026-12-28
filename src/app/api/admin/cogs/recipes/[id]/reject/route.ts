@@ -21,6 +21,7 @@ export async function POST(
   try {
     const authResult = await requireAdminAuth(request)
     if (!isAdminAuthSuccess(authResult)) return authResult
+    const { userId } = authResult
 
     const { id } = await params
     if (!id) {
@@ -65,6 +66,7 @@ export async function POST(
       .from('ai_recipe_estimates')
       .update({
         review_status: 'rejected',
+        reviewed_by: userId,
         reviewed_at: new Date().toISOString(),
         review_notes: reviewNotes,
       })
@@ -74,6 +76,14 @@ export async function POST(
     if (updateError) {
       return NextResponse.json({ error: updateError.message }, { status: 500 })
     }
+
+    console.info(JSON.stringify({
+      tag: 'audit',
+      action: 'cogs.ai_recipe.reject',
+      tenant_id: tenantId,
+      actor_id: userId,
+      estimate_id: id,
+    }))
 
     return NextResponse.json({ success: true })
   } catch (err) {

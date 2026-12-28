@@ -3218,8 +3218,16 @@ export type Database = {
         Returns: number
       }
       increment_inventory_stock: {
-        Args: { item_id: string; quantity: number }
-        Returns: undefined
+        Args: {
+          p_actor_id?: string
+          p_item_id: string
+          p_notes?: string
+          p_quantity: number
+          p_reference_id?: string
+          p_tenant_id: string
+          p_unit_cost?: number
+        }
+        Returns: number
       }
       is_admin: { Args: never; Returns: boolean }
       is_tenant_member: { Args: { p_roles?: string[] }; Returns: boolean }
@@ -3307,6 +3315,10 @@ export type Database = {
           p_refresh_token: string
           p_tenant_id: string
         }
+        Returns: undefined
+      }
+      store_square_webhook_key_internal: {
+        Args: { p_tenant_id: string; p_webhook_signature_key: string }
         Returns: undefined
       }
       update_inventory_stock: {

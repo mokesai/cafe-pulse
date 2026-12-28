@@ -1,10 +1,10 @@
-// Dynamic imports to avoid build issues
+import { compareTwoStrings } from './string-similarity'
+
+// Dynamic import to avoid build issues
 type FuseModule = typeof import('fuse.js')
 type FuseInstance = FuseModule['default']
-type StringSimilarityModule = typeof import('string-similarity')
 
 let Fuse: FuseInstance | null = null
-let stringSimilarity: StringSimilarityModule | null = null
 
 const getMatcherErrorMessage = (error: unknown): string => {
   if (error instanceof Error) return error.message
@@ -13,18 +13,16 @@ const getMatcherErrorMessage = (error: unknown): string => {
 }
 
 async function getMatchingLibraries() {
-  if (!Fuse || !stringSimilarity) {
+  if (!Fuse) {
     try {
       const fuseModule = await import('fuse.js')
       Fuse = fuseModule.default
-      const similarityModule = await import('string-similarity')
-      stringSimilarity = similarityModule
     } catch (error) {
       console.error('Failed to load matching libraries:', getMatcherErrorMessage(error))
       throw new Error('Matching libraries not available')
     }
   }
-  return { Fuse, stringSimilarity }
+  return { Fuse }
 }
 
 export interface InventoryItem {
@@ -85,7 +83,7 @@ export async function findItemMatches(
       max_suggestions = 5
     } = options
 
-    const { Fuse, stringSimilarity } = await getMatchingLibraries()
+    const { Fuse } = await getMatchingLibraries()
 
     console.log('🔍 Finding matches for:', invoiceItem.item_description)
 
@@ -176,7 +174,7 @@ export async function findItemMatches(
     )
 
     for (const item of unmatchedItems) {
-      const similarity = stringSimilarity.compareTwoStrings(
+      const similarity = compareTwoStrings(
         invoiceItem.item_description.toLowerCase(),
         item.item_name.toLowerCase()
       )

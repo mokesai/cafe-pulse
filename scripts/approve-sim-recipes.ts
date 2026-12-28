@@ -1,80 +1,61 @@
 #!/usr/bin/env node
-
 /**
- * Promote pending AI recipe estimates to approved cogs_product_recipes
+ * Approve Sim Recipes (dev / test data)
+ *
+ * Approves a tenant's pending AI recipe estimates through the same checks and single-transaction
+ * approval as the admin Approve button (MOK-180): lines must use the tenant's own items and a
+ * unit that can come off stock, and each approval writes a new recipe version. Estimates that
+ * fail the checks are left pending and listed. Refuses to run against production.
+ *
+ * Usage:
+ *   npx tsx scripts/approve-sim-recipes.ts [--tenant <uuid>] [--dry-run] [--env .env.local]
  */
-
-import { createClient } from '@supabase/supabase-js'
-import dotenv from 'dotenv'
-
-dotenv.config({ path: '.env.local' })
-
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.PUBLIC_SUPABASE_URL
-const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY
-const TENANT_ID = '4fa1cbbe-49ff-4cde-a686-8d34252945b4'
-
-if (!SUPABASE_URL || !SUPABASE_KEY) {
-  console.error('❌ Missing Supabase credentials')
-  process.exit(1)
-}
-
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { autoRefreshToken: false, persistSession: false }
-})
+import { argValue, BIGCAFE_TENANT_ID, devServiceClient } from './sim-script-env'
+import { approveEstimate } from '../src/lib/cogs/approve-estimate'
+import { validateRecipeLines } from '../src/lib/cogs/recipe-lines'
 
 async function main() {
-  console.log('✅ Approving pending AI recipe estimates...')
-  console.log(`   Tenant: ${TENANT_ID}`)
-  console.log()
+  const args = process.argv.slice(2)
+  const supabase = devServiceClient(args)
+  const tenantId = argValue(args, '--tenant', BIGCAFE_TENANT_ID)
+  const dryRun = args.includes('--dry-run')
 
-  // Get pending estimates
-  const { data: estimates, error: getErr } = await supabase
+  const { data: estimates, error } = await supabase
     .from('ai_recipe_estimates')
-    .select('id, square_product_id, product_name')
-    .eq('tenant_id', TENANT_ID)
-    .eq('review_status', 'pending')
-
-  if (getErr) {
-    console.error('❌ Query failed:', getErr.message)
-    process.exit(1)
-  }
-
-  const pending = estimates ?? []
-  console.log(`Found ${pending.length} pending estimates\n`)
-
-  if (pending.length === 0) {
-    console.log('✅ No pending estimates to approve')
+    .select('id, product_name, estimated_ingredients')
+    .eq('tenant_id', tenantId)
+    .in('review_status', ['pending', 'edited'])
+    .order('product_name')
+  if (error) throw new Error(error.message)
+  if (!estimates?.length) {
+    console.log('No pending estimates.')
     return
   }
 
-  // Approve each
   let approved = 0
-  for (const est of pending) {
-    const productName = est.product_name || 'Unknown'
-
-    // Mark as approved
-    const { error: approveErr } = await supabase
-      .from('ai_recipe_estimates')
-      .update({
-        review_status: 'approved',
-        reviewed_at: new Date().toISOString(),
-      })
-      .eq('id', est.id)
-
-    if (approveErr) {
-      console.error(`  ❌ ${productName}: ${approveErr.message}`)
+  let blocked = 0
+  for (const est of estimates) {
+    const name = est.product_name || est.id
+    if (dryRun) {
+      const check = await validateRecipeLines(supabase, tenantId, est.estimated_ingredients)
+      if (check.ok) approved++
+      else blocked++
+      console.log(check.ok ? `  ✓ ${name}` : `  ✗ ${name}: ${check.errors.join('; ')}`)
       continue
     }
-
-    console.log(`  ✅ ${productName} approved`)
-    approved++
+    const result = await approveEstimate(supabase, tenantId, est.id, { actorId: null })
+    if (result.ok) {
+      approved++
+      console.log(`  ✅ ${name} (${result.lineCount} lines)`)
+    } else {
+      blocked++
+      console.log(`  ⚠️  ${name}: ${result.error}${result.details ? ` — ${result.details.join('; ')}` : ''}`)
+    }
   }
-
-  console.log(`\n✅ ${approved} recipes approved`)
-  console.log('\nRefresh the UI — Base Recipes should now show the approved recipes.')
+  console.log(`\n${dryRun ? 'Would approve' : 'Approved'} ${approved}; ${blocked} need fixing in /admin/cogs.`)
 }
 
 main().catch(err => {
-  console.error('💥 Failed:', err)
+  console.error(err)
   process.exit(1)
 })

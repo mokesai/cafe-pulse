@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { getCurrentTenantId } from '@/lib/tenant/context'
+import { auditCogs, rejectForeignRefs } from '@/lib/cogs/tenant-refs'
 
 function normalizeText(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
@@ -157,6 +158,8 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = createServiceClient()
+  const foreign = await rejectForeignRefs(supabase, tenantId, { cogs_sellables: [sellableId], inventory_items: ops.flatMap(op => [op.target_inventory_item_id, op.new_inventory_item_id]) })
+  if (foreign) return foreign
   const { data: override, error: overrideError } = await supabase
     .from('cogs_sellable_recipe_overrides')
     .insert([{
@@ -192,5 +195,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: opsError.message }, { status: 500 })
   }
 
+  auditCogs('cogs.sellable_override.create', tenantId, authResult.userId, { override_id: override.id, sellable_id: sellableId, op_count: ops.length })
   return NextResponse.json({ overrideId: override.id })
 }

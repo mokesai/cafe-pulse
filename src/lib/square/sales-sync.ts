@@ -470,6 +470,7 @@ async function applyAutoDecrements(
     quantity: number
     orderId: string
     lineName: string
+    occurredAt?: string
   }>,
   dryRun: boolean
 ) {
@@ -507,7 +508,8 @@ async function applyAutoDecrements(
       previous_stock: previousStock,
       new_stock: newStock,
       reference_id: autoItem.orderId,
-      notes: `Square sale sync: ${autoItem.lineName}`
+      notes: `Square sale sync: ${autoItem.lineName}`,
+      ...(autoItem.occurredAt ? { created_at: autoItem.occurredAt } : {}),
     })
   }
 
@@ -547,7 +549,7 @@ export async function processSalesOrders(
   supabase: SupabaseClient,
   tenantId: string,
   orders: SquareOrder[],
-  opts: { syncRunId: string; sinceTimestamp?: string | null; dryRun?: boolean; deadlineMs?: number },
+  opts: { syncRunId: string; sinceTimestamp?: string | null; dryRun?: boolean; deadlineMs?: number; actorId?: string | null },
 ): Promise<{ metrics: SyncMetrics; latestOrderedAt?: string }> {
   const dryRun = Boolean(opts.dryRun)
   const sinceTimestamp = opts.sinceTimestamp ?? null
@@ -560,6 +562,7 @@ export async function processSalesOrders(
     quantity: number
     orderId: string
     lineName: string
+    occurredAt?: string
   }> = []
 
   let latestOrderedAt: string | undefined
@@ -637,7 +640,7 @@ export async function processSalesOrders(
 
       if (impactType === 'auto' && inventoryItem) {
         metrics.autoDecrements += quantity
-        autoItemsForAdjustment.push({ inventory: inventoryItem, quantity, orderId: order.id, lineName })
+        autoItemsForAdjustment.push({ inventory: inventoryItem, quantity, orderId: order.id, lineName, occurredAt: orderedAt })
       } else if (impactType === 'recipe') {
         metrics.recipeLines += quantity
       } else if (impactType === 'manual') {
@@ -682,6 +685,7 @@ export async function processSalesOrders(
         salesTransactionItemId: saleLineId,
         orderId: order.id,
         lineName: lineItemsPayload[index].name,
+        occurredAt: orderedAt,
       })
     })
 
@@ -702,7 +706,9 @@ export async function processSalesOrders(
           tag: 'audit',
           action: 'inventory.recipe_depletion',
           tenant_id: tenantId,
-          actor_id: null,
+          actor_id: opts.actorId ?? null,
+          source: opts.actorId ? 'manual' : 'scheduled',
+          sync_run_id: opts.syncRunId,
           square_order_id: order.id,
           sales_transaction_id: transactionResult.id,
           movements_requested: lineMovements.length,
@@ -789,6 +795,7 @@ export async function runSalesSync(
       sinceTimestamp,
       dryRun,
       deadlineMs: opts.deadlineMs,
+      actorId: opts.adminId ?? null,
     })
     metrics.nextCursor = cursor ?? null
 

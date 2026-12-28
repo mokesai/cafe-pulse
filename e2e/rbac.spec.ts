@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { credentialsFromEnv } from './fixtures/credentials'
 
 /**
  * MOK-57 — Role-Based Access Control (RBAC) E2E Tests
@@ -10,41 +11,26 @@ import { test, expect, type Page } from '@playwright/test'
  *   Staff           → /admin/dashboard + /admin/orders (allowed), /admin/invoices blocked
  *   Customer        → blocked from all admin routes
  *
- * Test accounts (seeded in dev/staging DB):
- *   Platform Admin : lloyd.ops@agentmail.to        / TestPassword123!   (platform_admins table, MFA-enrolled)
- *   Tenant Admin   : test-owner@cafe-pulse.test    / TestOwner123!      (role: owner)
- *   Admin          : test-admin@cafe-pulse.test    / TestAdmin123!      (role: admin)
- *   Staff          : test-staff@cafe-pulse.test    / TestStaff123!      (role: staff)
+ * Credentials come only from environment variables (see e2e/fixtures/credentials.ts):
+ *   Platform Admin : TEST_PLATFORM_ADMIN_* or TEST_SUPER_ADMIN_*  (MFA-enrolled)
+ *   Tenant Admin   : TEST_TENANT_OWNER_*   (role: owner)
+ *   Admin          : TEST_ADMIN_* or TEST_TENANT_ADMIN_*  (role: admin)
+ *   Staff          : TEST_STAFF_*          (role: staff)
  *   Customer       : not authenticated (no tenant membership)
  *
- * Environment variable overrides (all optional):
- *   TEST_PLATFORM_ADMIN_EMAIL / TEST_PLATFORM_ADMIN_PASSWORD
- *   TEST_TENANT_ADMIN_EMAIL   / TEST_TENANT_ADMIN_PASSWORD
- *   TEST_ADMIN_EMAIL          / TEST_ADMIN_PASSWORD
- *   TEST_STAFF_EMAIL          / TEST_STAFF_PASSWORD
+ * Each variable pair is _EMAIL and _PASSWORD. The values are in the team
+ * password manager; never write them here.
  */
 
 // ---------------------------------------------------------------------------
-// Test account credentials (env-overridable, sensible seeded defaults)
+// Test account credentials (environment only; read when a test logs in)
 // ---------------------------------------------------------------------------
 
 const ACCOUNTS = {
-  platformAdmin: {
-    email: process.env.TEST_PLATFORM_ADMIN_EMAIL ?? process.env.TEST_SUPER_ADMIN_EMAIL ?? '',
-    password: process.env.TEST_PLATFORM_ADMIN_PASSWORD ?? process.env.TEST_SUPER_ADMIN_PASSWORD ?? '',
-  },
-  tenantAdmin: {
-    email: process.env.TEST_TENANT_ADMIN_EMAIL ?? 'test-owner@cafe-pulse.test',
-    password: process.env.TEST_TENANT_ADMIN_PASSWORD ?? 'TestOwner123!',
-  },
-  admin: {
-    email: process.env.TEST_ADMIN_EMAIL ?? 'test-admin@cafe-pulse.test',
-    password: process.env.TEST_ADMIN_PASSWORD ?? 'TestAdmin123!',
-  },
-  staff: {
-    email: process.env.TEST_STAFF_EMAIL ?? 'test-staff@cafe-pulse.test',
-    password: process.env.TEST_STAFF_PASSWORD ?? 'TestStaff123!',
-  },
+  get platformAdmin() { return credentialsFromEnv('TEST_PLATFORM_ADMIN', 'TEST_SUPER_ADMIN') },
+  get tenantAdmin() { return credentialsFromEnv('TEST_TENANT_OWNER') },
+  get admin() { return credentialsFromEnv('TEST_ADMIN', 'TEST_TENANT_ADMIN') },
+  get staff() { return credentialsFromEnv('TEST_STAFF') },
 }
 
 // ---------------------------------------------------------------------------

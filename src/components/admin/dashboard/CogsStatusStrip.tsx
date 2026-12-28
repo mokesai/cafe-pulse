@@ -8,6 +8,8 @@ import type { CogsStatus, CogsSignal } from '@/lib/cogs/dashboard-status'
 interface CogsStatusData extends CogsStatus {
   openBlockExceptions: number
   itemsNeedingPriceReview: number
+  /** MOK-184: menu items whose COGS% is above target; null when it could not be computed. */
+  itemsAboveTargetCogs?: number | null
   sparkline: number[]
   weekRange: { start: string; end: string }
 }
@@ -124,6 +126,20 @@ export function CogsStatusStrip() {
             <TrendingUp className="w-5 h-5 text-amber-600 shrink-0" />
             <span className="text-sm font-medium text-amber-900">
               {data.itemsNeedingPriceReview} item{data.itemsNeedingPriceReview === 1 ? '' : 's'} had a supplier cost jump — review menu price{data.itemsNeedingPriceReview === 1 ? '' : 's'}
+            </span>
+            <span className="ml-auto text-sm font-semibold text-amber-700">Review →</span>
+          </Link>
+        )}
+
+        {(data.itemsAboveTargetCogs ?? 0) > 0 && (
+          <Link
+            href="/admin/cogs?tab=margins"
+            data-testid="margin-warning"
+            className="mt-3 flex items-center gap-3 rounded-lg bg-amber-50 border border-amber-200 px-4 py-3 hover:bg-amber-100 transition-colors"
+          >
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+            <span className="text-sm font-medium text-amber-900">
+              {data.itemsAboveTargetCogs} menu item{data.itemsAboveTargetCogs === 1 ? '' : 's'} above your {data.targetPct}% COGS target at current prices
             </span>
             <span className="ml-auto text-sm font-semibold text-amber-700">Review →</span>
           </Link>

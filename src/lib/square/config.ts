@@ -2,6 +2,7 @@
 // Provides tenant-aware credential resolution from Vault with env var fallback
 
 import { randomBytes } from 'crypto'
+import { PLACEHOLDER_MERCHANT_ID } from './merchant'
 import { createServiceClient } from '@/lib/supabase/server'
 import { DEFAULT_TENANT_ID } from '@/lib/tenant/types'
 import type { SquareConfig } from './types'
@@ -113,19 +114,26 @@ function getEnvSquareConfig(): SquareConfig | null {
 export async function resolveTenantFromMerchantId(
   merchantId: string
 ): Promise<string | null> {
+  if (!merchantId || merchantId === PLACEHOLDER_MERCHANT_ID) return null
+
   const supabase = createServiceClient()
   const { data, error } = await supabase
     .from('tenants')
     .select('id')
     .eq('square_merchant_id', merchantId)
     .eq('is_active', true)
-    .single()
+    .limit(2)
 
-  if (error || !data) {
+  if (error || !data || data.length === 0) {
+    return null
+  }
+  if (data.length > 1) {
+    // Two tenants claim one Square account: refuse rather than guess.
+    console.warn(`[square-config] merchant ${merchantId} matches ${data.length} active tenants`)
     return null
   }
 
-  return data.id
+  return data[0].id
 }
 
 /**

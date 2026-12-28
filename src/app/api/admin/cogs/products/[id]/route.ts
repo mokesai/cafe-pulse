@@ -47,3 +47,37 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
   return NextResponse.json({ product: data })
 }
+
+/**
+ * DELETE /api/admin/cogs/products/[id] — remove one of this tenant's COGS products, with its
+ * sizes (sellables), recipes and AI estimates (all cascade). Recorded sales are untouched.
+ */
+export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const authResult = await requireAdminAuth(request)
+  if (!isAdminAuthSuccess(authResult)) return authResult
+
+  const tenantId = await getCurrentTenantId()
+  const { id } = await params
+  const productId = normalizeText(id)
+  if (!productId) return NextResponse.json({ error: 'Missing product id' }, { status: 400 })
+
+  const supabase = createServiceClient()
+  const { data, error } = await supabase
+    .from('cogs_products')
+    .delete()
+    .eq('tenant_id', tenantId)
+    .eq('id', productId)
+    .select('id, name')
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (!data || data.length === 0) return NextResponse.json({ error: 'Product not found' }, { status: 404 })
+
+  console.info(JSON.stringify({
+    tag: 'audit',
+    action: 'cogs.product.delete',
+    tenant_id: tenantId,
+    actor_id: authResult.userId,
+    product_id: productId,
+    name: data[0].name,
+  }))
+  return NextResponse.json({ deleted: productId })
+}
