@@ -3317,6 +3317,10 @@ export type Database = {
         }
         Returns: undefined
       }
+      store_square_webhook_key_internal: {
+        Args: { p_tenant_id: string; p_webhook_signature_key: string }
+        Returns: undefined
+      }
       update_inventory_stock: {
         Args: {
           item_id: string

@@ -69,6 +69,32 @@ describe('connectSquareCredentials (MOK-256)', () => {
     expect(await merchantOf(B.id)).toBeNull()
   })
 
+  it('saves again over existing credentials without renaming the Vault secrets', async () => {
+    lookup.fn.mockResolvedValue({ ok: true, merchantId: 'MA' + suffix })
+    expect(await connectSquareCredentials(A.id, form('tok2-' + suffix))).toEqual({ success: true })
+    const { data } = await db.rpc('get_tenant_square_credentials_internal', { p_tenant_id: A.id })
+    expect(data?.[0]?.access_token).toBe('tok2-' + suffix)
+    // Restore the first token so later tests can compare against it.
+    expect(await connectSquareCredentials(A.id, form())).toEqual({ success: true })
+  })
+
+  it('stores an optional webhook signature key, and blank keeps it', async () => {
+    lookup.fn.mockResolvedValue({ ok: true, merchantId: 'MA' + suffix })
+    const f = form()
+    f.set('webhook_signature_key', 'whk-' + suffix)
+    expect(await connectSquareCredentials(A.id, f)).toEqual({ success: true })
+    let { data } = await db.rpc('get_tenant_square_credentials_internal', { p_tenant_id: A.id })
+    expect(data?.[0]?.webhook_signature_key).toBe('whk-' + suffix)
+
+    // Saving again without a key keeps the stored one.
+    expect(await connectSquareCredentials(A.id, form())).toEqual({ success: true })
+    ;({ data } = await db.rpc('get_tenant_square_credentials_internal', { p_tenant_id: A.id }))
+    expect(data?.[0]?.webhook_signature_key).toBe('whk-' + suffix)
+
+    const { data: b } = await db.from('tenants').select('square_webhook_key_vault_id').eq('id', B.id).single()
+    expect(b?.square_webhook_key_vault_id).toBeNull()
+  })
+
   it('rejects a token Square refuses and changes nothing', async () => {
     lookup.fn.mockResolvedValue({ ok: false, reason: 'rejected', message: 'Square rejected this access token for the sandbox environment.' })
     const res = await connectSquareCredentials(A.id, form('bad-token'))
@@ -110,6 +136,7 @@ describe('Square credential functions are server-only (MOK-256)', () => {
     ['get_square_credentials_for_oauth', { p_tenant_id: '00000000-0000-0000-0000-000000000001' }],
     ['store_square_credentials_internal', { p_tenant_id: '00000000-0000-0000-0000-000000000001', p_environment: 'sandbox', p_access_token: 'x', p_refresh_token: 'x', p_merchant_id: 'x', p_expires_at: '2099-01-01T00:00:00Z' }],
     ['store_square_credentials', { p_tenant_id: '00000000-0000-0000-0000-000000000001', p_environment: 'sandbox', p_access_token: 'x', p_refresh_token: 'x', p_merchant_id: 'x', p_expires_at: '2099-01-01T00:00:00Z' }],
+    ['store_square_webhook_key_internal', { p_tenant_id: '00000000-0000-0000-0000-000000000001', p_webhook_signature_key: 'x' }],
     ['set_tenant_square_credentials', { p_tenant_id: '00000000-0000-0000-0000-000000000001', p_access_token: 'x', p_webhook_signature_key: 'x' }],
   ]
 

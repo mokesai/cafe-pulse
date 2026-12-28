@@ -288,6 +288,18 @@ export async function connectSquareCredentials(
     return { errors: { _form: ['Failed to update tenant: ' + updateError.message] } };
   }
 
+  // Optional: blank keeps the current webhook signature key.
+  const webhookKey = ((formData.get('webhook_signature_key') as string | null) ?? '').trim();
+  if (webhookKey) {
+    const { error: keyError } = await supabase.rpc('store_square_webhook_key_internal', {
+      p_tenant_id: tenantId,
+      p_webhook_signature_key: webhookKey,
+    });
+    if (keyError) {
+      return { errors: { _form: ['Credentials saved, but the webhook signature key failed: ' + keyError.message] } };
+    }
+  }
+
   console.log(JSON.stringify({
     tag: 'audit',
     action: 'platform.square_credentials.connect',
@@ -295,6 +307,7 @@ export async function connectSquareCredentials(
     actor_id: auth.userId,
     environment,
     merchant_id: merchantId,
+    webhook_key_updated: !!webhookKey,
   }));
 
   revalidatePath('/platform/tenants');
