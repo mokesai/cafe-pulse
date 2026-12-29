@@ -143,10 +143,14 @@ RULES:
 - Only use inventory_item_id values from the provided candidate list.
 - If an item clearly has no matching ingredients in the list, return an empty estimates array.
 - Focus on ingredients with is_ingredient=true first.
-- Packaging (MOK-262): items with type "supply" are cups, lids, straws, sleeves and similar.
-  A drink served to the customer uses one cup and one matching lid from the supplies, plus one straw if it is iced or blended.
-  When the item has sizes and none is given, use the regular (middle) size cup and its lid.
-  Use quantity 1 and unit "each" for each packaging item. Skip packaging that is not in the list, and skip it for food and retail items.
+- Packaging (MOK-262): items with type "supply" are cups, lids, straws, sleeves, clamshells, bags, wraps and similar.
+  Add the packaging the item is served in, choosing only from the supplies listed, by matching their names:
+  - Drinks: one cup and one matching lid, plus one straw if the drink is iced or blended.
+    When the item has sizes and none is given, use the regular (middle) size cup and its lid.
+  - Food served to the customer: one serving container that fits the item, matched by the container's name, shape or stated use
+    (e.g. a rectangular clamshell for a panini, a square clamshell for tequenos), plus a bag, wrap or sleeve if one is clearly meant for it.
+  - Retail or prepackaged items sold in their own package: no packaging.
+  Use quantity 1 and unit "each" for each packaging item. If no listed supply clearly fits, leave packaging out rather than guess.
 - Units must be one of: each, g, oz, lb, ml, liter, gallon. No other units (no "shot", "pump", "tbsp").
 - "oz" means FLUID ounces for liquids (milk, syrup) and WEIGHT ounces for solids.
 - The unit must convert to the item's stock unit: weights (g, oz, lb) with weights, volumes (ml, liter, gallon, oz) with volumes.

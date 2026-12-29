@@ -107,7 +107,9 @@ describe('generateSingleRecipeEstimate', () => {
     const system = body.messages.find((m: { role: string }) => m.role === 'system').content as string
     const user = body.messages.find((m: { role: string }) => m.role === 'user').content as string
     expect(system).toMatch(/one cup and one matching lid/)
-    expect(system).toMatch(/straw if it is iced or blended/)
+    expect(system).toMatch(/straw if the drink is iced or blended/)
+    expect(system).toMatch(/rectangular clamshell for a panini/)
+    expect(system).toMatch(/Retail or prepackaged items sold in their own package: no packaging/)
     expect(user).toContain('name: "16oz Hot Cup"')
     expect(user).toContain('type: supply')
   })
