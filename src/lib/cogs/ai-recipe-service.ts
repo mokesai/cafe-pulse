@@ -15,6 +15,8 @@
 // Types
 // ============================================================
 
+import { parseVariationPlan, type VariationPlan } from '@/lib/cogs/variation-changes'
+
 export interface SquareProductInput {
   id: string           // Square product / cogs_products.id
   square_item_id: string
@@ -22,6 +24,8 @@ export interface SquareProductInput {
   description?: string | null
   category?: string | null
   price_cents?: number | null  // price in cents for context
+  /** The product's variations (sizes, packs, flavours) as cogs_sellables (MOK-261). */
+  variations?: Array<{ id: string; name: string }>
 }
 
 export interface InventoryItemCandidate {
@@ -56,6 +60,10 @@ export interface AiRecipeEstimateResult {
   ai_reasoning?: string
   ai_model: string
   is_ai_estimated: true
+  /** Changes for each variation other than the base (MOK-261); absent for single-variation products. */
+  variation_plan?: VariationPlan
+  /** Parts of the model's variation output that were left out, and why. */
+  variation_notes?: string[]
 }
 
 // ============================================================
@@ -136,7 +144,19 @@ OUTPUT SCHEMA:
     }
   ],
   "overall_confidence": <0.0–1.0>,
-  "reasoning": "<brief explanation of your ingredient choices>"
+  "reasoning": "<brief explanation of your ingredient choices>",
+  "base_variation_id": "<id of the variation the estimates above describe, when VARIATIONS are listed>",
+  "variations": [
+    {
+      "variation_id": "<id from VARIATIONS, not the base>",
+      "changes": [
+        { "op": "replace", "target_inventory_item_id": "<base item>", "new_inventory_item_id": "<candidate>", "quantity": <optional>, "unit": "<optional>" },
+        { "op": "multiplier", "target_inventory_item_id": "<base item, or null for the whole recipe>", "multiplier": <number> },
+        { "op": "add", "new_inventory_item_id": "<candidate>", "quantity": <number>, "unit": "<unit>" },
+        { "op": "remove", "target_inventory_item_id": "<base item>" }
+      ]
+    }
+  ]
 }
 
 RULES:
@@ -159,7 +179,17 @@ RULES:
 - Convert pumps and shots yourself: 1 syrup pump ~0.25 oz, 1 espresso shot ~9 g of beans.
 - Use realistic cafe/coffee shop quantities (e.g., espresso ~18 g, milk for a 12 oz latte ~8 oz).
 - overall_confidence reflects how well the product name/description maps to clear ingredients.
-- Do NOT invent inventory_item_ids — they must match exactly from the provided candidates.`
+- Do NOT invent inventory_item_ids — they must match exactly from the provided candidates.
+- Variations (MOK-261): when VARIATIONS are listed, the estimates describe ONE base variation: the regular (middle) size,
+  the single item of a multi-pack, or the plainest flavour. Set base_variation_id to it.
+  For every other variation, list only what differs from the base:
+  - sizes: replace the cup and lid with that size's, and scale milk, syrup and other liquids with "multiplier" on that item
+    (e.g. 12 oz → 16 oz is about 1.33); "add" an extra espresso shot as beans (about 9 g) rather than scaling espresso;
+  - multi-packs ("3 for", "6 pack", "dozen"): one "multiplier" with target null and the pack count;
+  - flavours: "replace" the base flavouring or filling with the variation's.
+  Give an entry for EVERY variation other than the base, including smaller sizes (e.g. Tall: smaller cup and lid,
+  milk × about 0.75). Use an empty "changes" list only when that variation really is the same as the base.
+  When no VARIATIONS are listed, leave "variations" empty.`
 }
 
 function buildUserPrompt(
@@ -174,12 +204,17 @@ function buildUserPrompt(
     .map(c => `  - id: "${c.id}" | name: "${c.item_name}" | unit: ${c.unit_type}${c.content_qty && c.content_unit ? ` (${c.content_qty} ${c.content_unit} per unit)` : ''} | cost: $${c.unit_cost.toFixed(4)} | is_ingredient: ${c.is_ingredient}${c.item_type ? ` | type: ${c.item_type}` : ''}${c.category ? ` | category: ${c.category}` : ''}`)
     .join('\n')
 
+  const variationList = (product.variations ?? []).length > 1
+    ? `\nVARIATIONS:\n${product.variations!.map(v => `  - id: "${v.id}" | name: "${v.name}"`).join('\n')}\n`
+    : ''
+
   return `MENU ITEM:
 Name: ${product.name}
 Description: ${product.description || 'none'}
 Category: ${product.category || 'unknown'}
 Price: ${priceStr}
 
+${variationList}
 AVAILABLE INVENTORY CANDIDATES:
 ${candidateList || '  (no candidates provided)'}
 
@@ -203,6 +238,19 @@ interface RawAiResponse {
   estimates?: RawEstimate[]
   overall_confidence?: unknown
   reasoning?: unknown
+  base_variation_id?: unknown
+  variations?: unknown
+}
+
+/** The variation part of a result, for products with more than one variation (MOK-261). */
+function variationPart(raw: unknown, product: SquareProductInput, candidates: InventoryItemCandidate[], baseItemIds: string[]) {
+  if ((product.variations ?? []).length < 2) return {}
+  const { plan, dropped } = parseVariationPlan(raw, {
+    sellables: product.variations!,
+    allowedItemIds: new Set(candidates.map(c => c.id)),
+    baseItemIds: new Set(baseItemIds),
+  })
+  return { variation_plan: plan, variation_notes: dropped }
 }
 
 function parseAndValidateEstimates(
@@ -308,6 +356,18 @@ export function mockRecipeEstimate(product: SquareProductInput, candidates: Inve
     ai_reasoning: 'CI mock estimate (CI_MOCK_AI_PARSING=true); no AI was called.',
     ai_model: 'ci-mock',
     is_ai_estimated: true,
+    // Variations: the first is the base; the last doubles the whole recipe.
+    ...variationPart(
+      (product.variations ?? []).length > 1
+        ? {
+            base_variation_id: product.variations![0].id,
+            variations: [{ variation_id: product.variations![product.variations!.length - 1].id, changes: [{ op: 'multiplier', target_inventory_item_id: null, multiplier: 2 }] }],
+          }
+        : {},
+      product,
+      candidates,
+      picks.map(c => c.id),
+    ),
   }
 }
 
@@ -382,5 +442,6 @@ export async function generateSingleRecipeEstimate(
     ai_reasoning: aiReasoning,
     ai_model: OPENROUTER_MODEL,
     is_ai_estimated: true,
+    ...variationPart(raw, product, candidates, estimates.map(e => e.inventory_item_id)),
   }
 }
