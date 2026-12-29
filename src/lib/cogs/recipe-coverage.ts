@@ -48,7 +48,16 @@ export async function loadRecipeCoverage(supabase: SupabaseClient, tenantId: str
   // MOK-261: which variations named in drafts already have a hand-entered override in effect.
   type Plan = { base_sellable_id?: string | null; variations?: Array<{ sellable_id: string; name: string; ops: unknown[] }>; notes?: string[] }
   const planOf = (e: { variation_changes?: unknown }) => (e.variation_changes ?? null) as Plan | null
-  const draftSellableIds = [...new Set((estimatesRes.data ?? []).flatMap(e => (planOf(e)?.variations ?? []).map(v => v.sellable_id)))]
+  // Every variation of a product with a draft is listed, so a size the AI left out is visible.
+  const draftProducts = new Set((estimatesRes.data ?? []).map(e => e.product_id as string | null).filter(Boolean))
+  const sellablesByProduct = new Map<string, Array<{ id: string; name: string }>>()
+  for (const s of [...(sellablesRes.data ?? [])].sort((a, b) => String(a.name ?? '').localeCompare(String(b.name ?? '')))) {
+    if (!draftProducts.has(s.product_id as string)) continue
+    const list = sellablesByProduct.get(s.product_id as string) ?? []
+    list.push({ id: s.id as string, name: (s.name as string | null) || 'Variation' })
+    sellablesByProduct.set(s.product_id as string, list)
+  }
+  const draftSellableIds = [...sellablesByProduct.values()].flat().map(s => s.id)
   const manualOverride = new Set<string>()
   if (draftSellableIds.length) {
     const { data: overrides, error: overridesError } = await supabase
@@ -169,12 +178,20 @@ export async function loadRecipeCoverage(supabase: SupabaseClient, tenantId: str
       empty: !Array.isArray(e.estimated_ingredients) || e.estimated_ingredients.length === 0,
       base_variation_name: planOf(e)?.base_sellable_id ? sellableName.get(planOf(e)!.base_sellable_id!) ?? null : null,
       variation_notes: planOf(e)?.notes ?? [],
-      variations: (planOf(e)?.variations ?? []).map(v => ({
-        sellable_id: v.sellable_id,
-        name: sellableName.get(v.sellable_id) || v.name,
-        ops: v.ops,
-        has_manual_override: manualOverride.has(v.sellable_id),
-      })),
+      variations: (() => {
+        const plan = planOf(e)
+        const all = sellablesByProduct.get(e.product_id as string) ?? []
+        if (all.length < 2) return []
+        const opsBy = new Map((plan?.variations ?? []).map(v => [v.sellable_id, v.ops]))
+        return all
+          .filter(s => s.id !== plan?.base_sellable_id)
+          .map(s => ({
+            sellable_id: s.id,
+            name: sellableName.get(s.id) || s.name,
+            ops: opsBy.get(s.id) ?? [],
+            has_manual_override: manualOverride.has(s.id),
+          }))
+      })(),
     })),
     min_inventory: { have: coreCandidateCount(candidateRows), need: MIN_RECIPE_CANDIDATES },
     ingredients,

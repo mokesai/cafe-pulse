@@ -522,7 +522,11 @@ function EstimateCard({
               return (
                 <li key={v.sellable_id} data-testid={`variation-${v.sellable_id}`}>
                   <span className="font-medium text-gray-900">{v.name}:</span>{' '}
-                  {v.ops.length === 0 && <span className="text-gray-500">same as the recipe above</span>}
+                  {v.ops.length === 0 && (
+                    <span className="text-amber-700" data-testid="variation-unchanged">
+                      same as the base recipe{estimate.base_variation_name ? ` (${estimate.base_variation_name})` : ''}: check this is right
+                    </span>
+                  )}
                   {v.ops.map((op, oi) => (
                     <span key={oi} className={`mr-2 inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 ${kept ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
                       {describeOp(op, nameOf)}

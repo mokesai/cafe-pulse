@@ -187,7 +187,9 @@ RULES:
     (e.g. 12 oz → 16 oz is about 1.33); "add" an extra espresso shot as beans (about 9 g) rather than scaling espresso;
   - multi-packs ("3 for", "6 pack", "dozen"): one "multiplier" with target null and the pack count;
   - flavours: "replace" the base flavouring or filling with the variation's.
-  A variation identical to the base needs no entry. When no VARIATIONS are listed, leave "variations" empty.`
+  Give an entry for EVERY variation other than the base, including smaller sizes (e.g. Tall: smaller cup and lid,
+  milk × about 0.75). Use an empty "changes" list only when that variation really is the same as the base.
+  When no VARIATIONS are listed, leave "variations" empty.`
 }
 
 function buildUserPrompt(

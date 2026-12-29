@@ -6,6 +6,7 @@
 import crypto from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { GET as listGET } from '@/app/api/admin/cogs/recipes/route'
 import { POST as generatePOST } from '@/app/api/admin/cogs/recipes/generate/route'
 import { POST as approvePOST } from '@/app/api/admin/cogs/recipes/[id]/approve/route'
 import { processSalesOrders } from '@/lib/square/sales-sync'
@@ -17,7 +18,7 @@ const tag = () => crypto.randomBytes(5).toString('hex').toUpperCase()
 let tenantA: TestTenant
 let tenantB: TestTenant
 const ids: Record<string, string> = {}
-const VAR = { grande: `VARG${tag()}`, venti: `VARV${tag()}`, single: `VARS${tag()}`, six: `VAR6${tag()}`, mTall: `VARMT${tag()}`, mGrande: `VARMG${tag()}` }
+const VAR = { tall: `VART${tag()}`, grande: `VARG${tag()}`, venti: `VARV${tag()}`, single: `VARS${tag()}`, six: `VAR6${tag()}`, mTall: `VARMT${tag()}`, mGrande: `VARMG${tag()}` }
 let aiResponse: Record<string, unknown> = {}
 
 const realFetch = globalThis.fetch
@@ -44,10 +45,12 @@ beforeAll(async () => {
   ids.beans = await item(tenantA, 'Espresso beans', 'lb', 20)
   ids.cupG = await item(tenantA, 'Grande cup', 'each', 100, 'supply')
   ids.cupV = await item(tenantA, 'Venti cup', 'each', 100, 'supply')
+  ids.cupT = await item(tenantA, 'Tall cup', 'each', 100, 'supply')
   ids.alfajor = await item(tenantA, 'Alfajor', 'each', 60)
   for (const name of ['Sugar', 'Vanilla syrup']) await item(tenantA, name, 'oz', 10)
 
   ids.latte = await insert(tenantA, 'cogs_products', { square_item_id: `ITEMLATTE${tag()}`, name: 'Latte' })
+  ids.tall = await insert(tenantA, 'cogs_sellables', { square_variation_id: VAR.tall, product_id: ids.latte, name: 'Tall' })
   ids.grande = await insert(tenantA, 'cogs_sellables', { square_variation_id: VAR.grande, product_id: ids.latte, name: 'Grande' })
   ids.venti = await insert(tenantA, 'cogs_sellables', { square_variation_id: VAR.venti, product_id: ids.latte, name: 'Venti' })
   ids.alfProduct = await insert(tenantA, 'cogs_products', { square_item_id: `ITEMALF${tag()}`, name: 'Alfajores' })
@@ -90,7 +93,7 @@ async function sell(variations: string[]) {
 }
 
 describe('AI per-variation recipe changes (MOK-261)', () => {
-  it('drafts a base recipe plus Venti changes, leaving out a made-up item with a note', async () => {
+  it('drafts a Grande base recipe plus Tall and Venti changes, leaving out a made-up item with a note', async () => {
     aiResponse = {
       estimates: [
         { inventory_item_id: ids.milk, quantity: 12, unit: 'oz', confidence: 0.9 },
@@ -99,6 +102,12 @@ describe('AI per-variation recipe changes (MOK-261)', () => {
       ],
       base_variation_id: ids.grande,
       variations: [{
+        variation_id: ids.tall,
+        changes: [
+          { op: 'replace', target_inventory_item_id: ids.cupG, new_inventory_item_id: ids.cupT },
+          { op: 'multiplier', target_inventory_item_id: ids.milk, multiplier: 0.75 },
+        ],
+      }, {
         variation_id: ids.venti,
         changes: [
           { op: 'replace', target_inventory_item_id: ids.cupG, new_inventory_item_id: ids.cupV },
@@ -110,26 +119,27 @@ describe('AI per-variation recipe changes (MOK-261)', () => {
     }
     const draft = await generate(tenantA, ids.latte)
     expect(draft.variation_changes.base_sellable_id).toBe(ids.grande)
-    expect(draft.variation_changes.variations).toHaveLength(1)
-    expect(draft.variation_changes.variations[0].ops).toHaveLength(3)
+    expect(draft.variation_changes.variations.map(v => v.sellable_id)).toEqual([ids.tall, ids.venti])
+    expect(draft.variation_changes.variations[1].ops).toHaveLength(3)
     expect(draft.variation_changes.notes).toHaveLength(1)
     ids.latteDraft = draft.id
   })
 
-  it('approving writes the Venti override; a Venti sale uses the Venti cup and more milk, a Grande sale the base', async () => {
+  it('approving writes Tall and Venti overrides; each size deducts its own cup and milk, Grande the base', async () => {
     const res = await approve(tenantA, ids.latteDraft)
     expect(res.status).toBe(200)
-    expect((await res.json()).variations_written).toBe(1)
+    expect((await res.json()).variations_written).toBe(2)
 
     const { data: overrides } = await db.from('cogs_sellable_recipe_overrides').select('id, tenant_id').eq('sellable_id', ids.venti)
     expect(overrides).toHaveLength(1)
     expect(overrides![0].tenant_id).toBe(tenantA.id)
 
-    await sell([VAR.grande, VAR.venti])
+    await sell([VAR.tall, VAR.grande, VAR.venti])
+    expect(await stock(ids.cupT)).toBe(99)
     expect(await stock(ids.cupG)).toBe(99)
     expect(await stock(ids.cupV)).toBe(99)
-    expect(await stock(ids.milk)).toBeCloseTo(10 - (12 + 15) / 128, 3)
-    expect(await stock(ids.beans)).toBeCloseTo(20 - (18 + 27) / 453.59237, 3)
+    expect(await stock(ids.milk)).toBeCloseTo(10 - (9 + 12 + 15) / 128, 3)
+    expect(await stock(ids.beans)).toBeCloseTo(20 - (18 + 18 + 27) / 453.59237, 3)
   })
 
   it('a 6-pack deducts six times the single', async () => {
@@ -191,5 +201,19 @@ describe('AI per-variation recipe changes (MOK-261)', () => {
   it("tenant B can't approve tenant A's draft", async () => {
     const draft = await generate(tenantA, ids.latte)
     expect((await approve(tenantB, draft.id)).status).toBe(404)
+  })
+
+  it('the review queue lists every size, including one the AI left out', async () => {
+    aiResponse = {
+      estimates: [{ inventory_item_id: ids.milk, quantity: 12, unit: 'oz', confidence: 0.9 }],
+      base_variation_id: ids.grande,
+      variations: [{ variation_id: ids.venti, changes: [{ op: 'multiplier', target_inventory_item_id: ids.milk, multiplier: 1.25 }] }],
+    }
+    const draft = await generate(tenantA, ids.latte)
+    const res = await listGET(buildAuthedRequest({ tenant: tenantA, method: 'GET', url: '/api/admin/cogs/recipes' }))
+    const body = await res.json()
+    const card = body.estimates.find((e: { id: string }) => e.id === draft.id)
+    expect(card.base_variation_name).toBe('Grande')
+    expect(card.variations.map((v: { name: string; ops: unknown[] }) => [v.name, v.ops.length])).toEqual([['Tall', 0], ['Venti', 1]])
   })
 })
