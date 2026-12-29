@@ -30,7 +30,10 @@ export async function loadRecipeCoverage(supabase: SupabaseClient, tenantId: str
       .from('ai_recipe_estimates')
       .select('id, product_id, product_name, estimated_ingredients, ai_model, ai_confidence, ai_reasoning, review_status, generated_at, inventory_fingerprint')
       .eq('tenant_id', tenantId)
-      .in('review_status', ['pending', 'edited']),
+      .in('review_status', ['pending', 'edited'])
+      // Stable order: a regenerated draft stays where it was in the queue (MOK-262).
+      .order('product_name', { ascending: true })
+      .order('id', { ascending: true }),
     supabase
       .from('inventory_items')
       .select('id, item_name, unit_type, unit_cost, item_type, is_ingredient, pack_size, square_item_id, square_variation_id, content_qty, content_unit')
