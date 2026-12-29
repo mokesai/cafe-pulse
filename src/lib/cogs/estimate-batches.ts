@@ -12,6 +12,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { estimateProducts, loadIngredientCandidates } from '@/lib/cogs/estimate-products'
 import { loadRecipeCoverage } from '@/lib/cogs/recipe-coverage'
 import type { InventoryItemCandidate } from '@/lib/cogs/ai-recipe-service'
+import { coreCandidateCount, InsufficientInventoryError, MAX_PROMPT_CANDIDATES, MIN_RECIPE_CANDIDATES } from '@/lib/cogs/draft-inputs'
 
 export const MAX_BATCH_SIZE = 25
 export const DAILY_ESTIMATE_LIMIT = 100
@@ -91,11 +92,15 @@ export async function createEstimateBatch(
     missing_total: missing.length,
     used_last_24h: used,
     daily_limit: DAILY_ESTIMATE_LIMIT,
-    estimated_cost_usd: Math.round(estimateCostPerProduct(candidates.length) * chosen.length * 100) / 100,
+    estimated_cost_usd: Math.round(estimateCostPerProduct(Math.min(candidates.length, MAX_PROMPT_CANDIDATES)) * chosen.length * 100) / 100,
   }
 
   if (running) return { ok: false, status: 409, error: 'A batch is already running.', preview, batchId: running.id }
   if (missing.length === 0) return { ok: false, status: 422, error: 'No products are missing a recipe.', preview }
+  const have = coreCandidateCount(candidates)
+  if (have < MIN_RECIPE_CANDIDATES) {
+    return { ok: false, status: 422, error: new InsufficientInventoryError(have).message, preview }
+  }
   if (size === 0) {
     return { ok: false, status: 429, error: `Daily limit of ${DAILY_ESTIMATE_LIMIT} estimates reached. Try again tomorrow.`, preview }
   }

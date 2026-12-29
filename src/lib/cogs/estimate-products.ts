@@ -12,6 +12,7 @@ import {
   type SquareProductInput,
 } from '@/lib/cogs/ai-recipe-service'
 import { recipeIngredientRows } from '@/lib/cogs/ingredient-candidates'
+import { assertEnoughInventory, inventoryFingerprint, selectCandidatesForProduct } from '@/lib/cogs/draft-inputs'
 
 export type SkipReason = 'has_recipe' | 'has_pending_estimate' | 'not_found'
 
@@ -54,6 +55,7 @@ export async function loadIngredientCandidates(
     unit_type: (item.unit_type as string) || 'each',
     unit_cost: Number(item.unit_cost ?? 0),
     is_ingredient: Boolean(item.is_ingredient) || item.item_type === 'ingredient',
+    item_type: (item.item_type as string | null) ?? null,
     content_qty: item.content_qty !== null && item.content_qty !== undefined ? Number(item.content_qty) : null,
     content_unit: (item.content_unit as string | null) ?? null,
   }))
@@ -105,6 +107,9 @@ export async function estimateProducts(
   if (toEstimate.length === 0) return result
 
   const candidates = opts.candidates ?? (await loadIngredientCandidates(supabase, tenantId))
+  // MOK-262: too little inventory makes empty drafts; refuse before paying for AI calls.
+  assertEnoughInventory(candidates)
+  const fingerprint = inventoryFingerprint(candidates)
   const inputs: SquareProductInput[] = toEstimate.map(p => ({
     id: p.id as string,
     square_item_id: p.square_item_id as string,
@@ -113,7 +118,11 @@ export async function estimateProducts(
   }))
   const squareIdByProduct = new Map(toEstimate.map(p => [p.id as string, p.square_item_id as string]))
 
-  const aiResults = await generateRecipeEstimates(inputs, candidates)
+  // Each product sees ingredients, supplies and the prepackaged items that match its name.
+  const aiResults: Awaited<ReturnType<typeof generateRecipeEstimates>> = []
+  for (const input of inputs) {
+    aiResults.push(...(await generateRecipeEstimates([input], selectCandidatesForProduct(candidates, input))))
+  }
   for (const r of aiResults) {
     if (r.estimates.length === 0 && r.overall_confidence === 0 && r.ai_reasoning?.startsWith('Error generating estimate')) {
       result.failed.push(r.product_id)
@@ -138,6 +147,7 @@ export async function estimateProducts(
       ai_model: r.ai_model,
       ai_confidence: r.overall_confidence,
       ai_reasoning: r.ai_reasoning ?? null,
+      inventory_fingerprint: fingerprint,
       review_status: 'pending',
       reviewed_by: null,
       reviewed_at: null,

@@ -13,6 +13,8 @@ import { approvalPayload, draftFromEstimate, isEdited, type DraftLine, type Esti
 
 const RECIPE_UNITS = ['each', 'g', 'oz', 'lb', 'ml', 'liter', 'gallon'] as const
 const MAX_BATCH = 10
+/** Below this overall confidence a draft gets a "check every line" badge (MOK-262). */
+const LOW_CONFIDENCE = 0.4
 
 type ProductRow = {
   id: string
@@ -31,6 +33,10 @@ type Estimate = {
   ai_confidence: number | null
   ai_reasoning: string | null
   generated_at: string
+  /** Inventory changed after this draft was made (MOK-262). */
+  stale?: boolean
+  /** The AI found no ingredients (MOK-262). */
+  empty?: boolean
 }
 
 type Ingredient = {
@@ -55,6 +61,7 @@ export type RecipeReviewData = {
   }
   estimates: Estimate[]
   ingredients: Ingredient[]
+  min_inventory?: { have: number; need: number }
 }
 
 const QUERY_KEY = ['cogs', 'ai-recipes']
@@ -91,14 +98,16 @@ export default function AiRecipeReview() {
   const refresh = () => queryClient.invalidateQueries({ queryKey: QUERY_KEY })
 
   const generate = useMutation({
-    mutationFn: async (productIds: string[]) =>
-      jsonOrThrow(
+    mutationFn: async (args: string[] | { ids: string[]; force: boolean }) => {
+      const { ids, force } = Array.isArray(args) ? { ids: args, force: false } : args
+      return jsonOrThrow(
         await fetch('/api/admin/cogs/recipes/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ product_ids: productIds }),
+          body: JSON.stringify({ product_ids: ids, force }),
         }),
-      ),
+      )
+    },
     onSuccess: (body: { generated_count: number; skipped?: unknown[] }) => {
       setSelected(new Set())
       const skipped = body.skipped?.length ? ` ${body.skipped.length} already had a recipe.` : ''
@@ -124,6 +133,8 @@ export default function AiRecipeReview() {
   if (!data) return null
 
   const c = data.coverage
+  const staleIds = data.estimates.filter(e => (e.stale || e.empty) && e.product_id).map(e => e.product_id as string)
+  const lowInventory = !!data.min_inventory && data.min_inventory.have < data.min_inventory.need
 
   return (
     <div className="rounded-lg border border-gray-200 bg-white p-6 shadow-sm space-y-6" data-testid="ai-recipe-review">
@@ -245,13 +256,35 @@ export default function AiRecipeReview() {
       </section>
 
       <section className="space-y-4">
-        <h3 className="text-sm font-semibold text-gray-900">Review queue ({data.estimates.length})</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-gray-900">Review queue ({data.estimates.length})</h3>
+          {staleIds.length > 0 && (
+            <button
+              type="button"
+              disabled={generate.isPending}
+              onClick={() => generate.mutate({ ids: staleIds.slice(0, MAX_BATCH), force: true })}
+              className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-sm text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+              data-testid="regenerate-stale"
+            >
+              Regenerate out-of-date drafts ({Math.min(staleIds.length, MAX_BATCH)}
+              {staleIds.length > MAX_BATCH ? ` of ${staleIds.length}` : ''})
+            </button>
+          )}
+        </div>
+        {lowInventory && (
+          <p role="alert" className="rounded bg-amber-50 p-2 text-sm text-amber-900" data-testid="low-inventory">
+            Only {data.min_inventory!.have} ingredient or supply items in inventory. Add at least {data.min_inventory!.need} before
+            generating recipes, or the AI has nothing to build them from.
+          </p>
+        )}
         {data.estimates.length === 0 && <p className="text-sm text-gray-600">No estimates waiting.</p>}
         {data.estimates.map(e => (
           <EstimateCard
             key={`${e.id}-${e.generated_at}`}
             estimate={e}
             ingredients={data.ingredients}
+            regenerating={generate.isPending}
+            onRegenerate={() => e.product_id && generate.mutate({ ids: [e.product_id], force: true })}
             onDone={text => {
               setMessage({ kind: 'ok', text })
               refresh()
@@ -266,10 +299,14 @@ export default function AiRecipeReview() {
 function EstimateCard({
   estimate,
   ingredients,
+  regenerating,
+  onRegenerate,
   onDone,
 }: {
   estimate: Estimate
   ingredients: Ingredient[]
+  regenerating: boolean
+  onRegenerate: () => void
   onDone: (text: string) => void
 }) {
   const initial: DraftLine[] = useMemo(() => draftFromEstimate(estimate.estimated_ingredients), [estimate])
@@ -320,10 +357,38 @@ function EstimateCard({
           <div className="font-medium text-gray-900">{estimate.product_name}</div>
           {estimate.ai_reasoning && <p className="mt-1 max-w-3xl text-xs text-gray-600">{estimate.ai_reasoning}</p>}
         </div>
-        <span className={`rounded px-2 py-0.5 text-xs font-medium ${confidenceClass(estimate.ai_confidence ?? undefined)}`}>
-          Overall {estimate.ai_confidence !== null ? `${Math.round(estimate.ai_confidence * 100)}%` : '—'}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {!estimate.empty && estimate.ai_confidence !== null && estimate.ai_confidence < LOW_CONFIDENCE && (
+            <span className="rounded bg-red-50 px-2 py-0.5 text-xs font-medium text-red-800" data-testid="low-confidence">
+              Low confidence: check every line
+            </span>
+          )}
+          <span className={`rounded px-2 py-0.5 text-xs font-medium ${confidenceClass(estimate.ai_confidence ?? undefined)}`}>
+            Overall {estimate.ai_confidence !== null ? `${Math.round(estimate.ai_confidence * 100)}%` : '—'}
+          </span>
+        </div>
       </div>
+
+      {(estimate.empty || estimate.stale) && (
+        <div
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded bg-amber-50 p-2 text-sm text-amber-900"
+          data-testid={estimate.empty ? 'draft-empty' : 'draft-stale'}
+        >
+          <span>
+            {estimate.empty
+              ? 'No ingredients found. Approve stays off until lines are added; regenerating may do better now.'
+              : 'Inventory changed since this draft was made. Regenerate to use the current items.'}
+          </span>
+          <button
+            type="button"
+            disabled={regenerating || !estimate.product_id}
+            onClick={onRegenerate}
+            className="rounded-md border border-amber-300 bg-white px-2 py-1 text-xs font-medium hover:bg-amber-100 disabled:opacity-50"
+          >
+            {regenerating ? 'Regenerating…' : 'Regenerate'}
+          </button>
+        </div>
+      )}
 
       <table className="mt-3 min-w-full text-sm">
         <thead className="text-left text-xs uppercase text-gray-500">

@@ -30,6 +30,8 @@ export interface InventoryItemCandidate {
   unit_type: string    // 'each' | 'lb' | 'oz' | 'gallon' | 'liter' | 'ml'
   unit_cost: number
   is_ingredient: boolean
+  /** ingredient | supply | prepackaged (MOK-262: picks what each prompt sees). */
+  item_type?: string | null
   category?: string | null
   /** What one stock unit holds, e.g. 750 ml per bottle (MOK-180). */
   content_qty?: number | null

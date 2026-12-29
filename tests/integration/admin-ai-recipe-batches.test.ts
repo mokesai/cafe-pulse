@@ -63,6 +63,14 @@ beforeAll(async () => {
     estimated_ingredients: [], review_status: 'pending',
   })
   ids.bProduct = await insert(tenantB, 'cogs_products', { square_item_id: `ITEMB${tag()}`, name: 'B latte' })
+  // MOK-262: drafting needs at least 5 ingredients and supplies.
+  for (const t of [tenantA, tenantB]) {
+    for (const name of ['Sugar', 'Vanilla syrup', 'Cocoa powder', 'Chai concentrate', 'Oat milk']) {
+      await insert(t, 'inventory_items', {
+        square_item_id: `manual-filler-${tag()}`, item_name: name, unit_type: 'oz', current_stock: 10, unit_cost: 0.2, item_type: 'ingredient',
+      })
+    }
+  }
 }, 90_000)
 
 afterAll(async () => {

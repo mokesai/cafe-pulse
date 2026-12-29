@@ -12,6 +12,7 @@ import { requireAdminAuth, isAdminAuthSuccess } from '@/lib/admin/middleware'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getCurrentTenantId } from '@/lib/tenant/context'
 import { estimateProducts } from '@/lib/cogs/estimate-products'
+import { InsufficientInventoryError } from '@/lib/cogs/draft-inputs'
 
 function isStringArray(val: unknown): val is string[] {
   return Array.isArray(val) && val.every(v => typeof v === 'string')
@@ -64,6 +65,9 @@ export async function POST(request: NextRequest) {
       failed: result.failed,
     })
   } catch (err) {
+    if (err instanceof InsufficientInventoryError) {
+      return NextResponse.json({ error: err.message }, { status: 422 })
+    }
     console.error('[cogs/recipes/generate] Unexpected error:', err)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
