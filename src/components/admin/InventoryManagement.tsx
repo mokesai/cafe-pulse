@@ -28,6 +28,8 @@ import InventoryEditModal from './InventoryEditModal'
 import InventoryCreateModal from './InventoryCreateModal'
 import InventoryAdjustModal from './InventoryAdjustModal'
 import RestockModal from './RestockModal'
+import AddSingleUnitModal from './AddSingleUnitModal'
+import { orderPackPairs } from '@/lib/inventory/pack-pair-order'
 import SuppliersManagement, { type Supplier } from './SuppliersManagement'
 import PurchaseOrdersManagement from './PurchaseOrdersManagement'
 import InventorySettings from './InventorySettings'
@@ -45,7 +47,10 @@ interface InventoryItem {
   unit_type: string
   pack_size?: number
   pack_price?: number
+  package_cost?: number | null
   is_packaged_variant?: boolean
+  /** MOK-260: another live row shares this row's Square link (it is half of a pack pair). */
+  has_pack_partner?: boolean
   is_ingredient: boolean
   item_type?: 'ingredient' | 'prepackaged' | 'prepared' | 'supply'
   auto_decrement?: boolean
@@ -86,6 +91,7 @@ const InventoryManagement = () => {
   const [editModalOpen, setEditModalOpen] = useState(false)
   const [restockModalOpen, setRestockModalOpen] = useState(false)
   const [adjustModalOpen, setAdjustModalOpen] = useState(false)
+  const [addSingleModalOpen, setAddSingleModalOpen] = useState(false)
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null)
   const [openInventoryActionMenuId, setOpenInventoryActionMenuId] = useState<string | null>(null)
   
@@ -245,6 +251,12 @@ const InventoryManagement = () => {
     setAdjustModalOpen(true)
   }
 
+  // MOK-260: only offered on rows with no pack-pair partner (see has_pack_partner).
+  const handleAddSingleUnit = (item: InventoryItem) => {
+    setSelectedItem(item)
+    setAddSingleModalOpen(true)
+  }
+
   const archiveItemMutation = useMutation({
     mutationFn: async (itemId: string) => {
       const response = await fetch(`/api/admin/inventory?id=${itemId}`, { method: 'DELETE' })
@@ -302,6 +314,7 @@ const InventoryManagement = () => {
     setEditModalOpen(false)
     setRestockModalOpen(false)
     setAdjustModalOpen(false)
+    setAddSingleModalOpen(false)
     setSelectedItem(null)
   }
 
@@ -322,12 +335,25 @@ const InventoryManagement = () => {
       if (hasBase && hasPack) pairedSquareIds.add(squareId)
     }
 
+    // MOK-260: live rows per Square link, matched the way add_single_unit_row matches them
+    // (variation id when set, else square_item_id). A row with a partner is already paired.
+    const linkKey = (item: InventoryItem) =>
+      item.square_variation_id ? `v:${item.square_variation_id}` : item.square_item_id ? `i:${item.square_item_id}` : null
+    const liveRowsByLink = new Map<string, number>()
+    for (const item of inventoryItems) {
+      const key = linkKey(item)
+      if (!key || item.deleted_at) continue
+      liveRowsByLink.set(key, (liveRowsByLink.get(key) ?? 0) + 1)
+    }
+
     return inventoryItems.map(item => {
       const packSize = Number(item.pack_size) || 1
       const isPackagedVariant = Boolean(item.square_item_id && packSize > 1 && pairedSquareIds.has(item.square_item_id))
+      const key = linkKey(item)
       return {
         ...item,
-        is_packaged_variant: isPackagedVariant
+        is_packaged_variant: isPackagedVariant,
+        has_pack_partner: key ? (liveRowsByLink.get(key) ?? 0) > 1 : false
       }
     })
   })()
@@ -338,6 +364,9 @@ const InventoryManagement = () => {
                          item.location.toLowerCase().includes(searchQuery.toLowerCase())
     
     const matchesStockFilter = (() => {
+      // MOK-260: a paired pack row has no stock of its own (it's on the single row), so it
+      // never matches a stock-level filter.
+      if (stockFilter !== 'all' && item.is_packaged_variant) return false
       switch (stockFilter) {
         case 'low':
           return item.current_stock <= item.reorder_point && item.current_stock > item.minimum_threshold
@@ -368,6 +397,9 @@ const InventoryManagement = () => {
     return matchesSearch && matchesStockFilter && matchesSupplierFilter && matchesSquareFilter
   })
 
+  // MOK-260: each paired pack row directly under its single row.
+  const displayedItems = orderPackPairs(filteredItems)
+
   // Calculate summary statistics
   const totalItems = inventoryItemsWithPackFlags.length
   const lowStockItems = inventoryItemsWithPackFlags.filter(item => 
@@ -376,7 +408,10 @@ const InventoryManagement = () => {
   const criticalStockItems = inventoryItemsWithPackFlags.filter(item => 
     item.current_stock <= item.minimum_threshold && item.current_stock > 0
   ).length
-  const outOfStockItems = inventoryItemsWithPackFlags.filter(item => item.current_stock === 0).length
+  // MOK-260: paired pack rows always hold 0 (stock is on the single row); not out of stock.
+  const outOfStockItems = inventoryItemsWithPackFlags.filter(
+    item => item.current_stock === 0 && !item.is_packaged_variant
+  ).length
   const totalValue = inventoryItemsWithPackFlags.reduce((sum, item) => sum + (item.current_stock * item.unit_cost), 0)
 
   const getStockStatus = (item: InventoryItem) => {
@@ -745,8 +780,12 @@ const InventoryManagement = () => {
                       </td>
                     </tr>
                   ) : (
-                    filteredItems.map((item) => {
+                    displayedItems.map((item, index) => {
                       const isPackagedVariant = Boolean(item.is_packaged_variant)
+                      // MOK-260: a single row and the pack rows under it read as one block: no
+                      // divider between them.
+                      const hasChildBelow = Boolean(displayedItems[index + 1]?.isChild)
+                      const rowPackSize = Number(item.pack_size) > 1 ? Number(item.pack_size) : 1
                       const displayItem = isPackagedVariant ? { ...item, current_stock: 0 } : item
                       const stockStatus = getStockStatus(displayItem)
                       const itemValue = displayItem.current_stock * item.unit_cost
@@ -765,15 +804,26 @@ const InventoryManagement = () => {
                       })()
 
                       return (
-                        <tr key={item.id} className="hover:bg-gray-50">
-                          <td className="px-4 py-4 align-top sm:px-6">
-                            <div className="space-y-1">
+                        <tr
+                          key={item.id}
+                          className={`hover:bg-gray-50 ${hasChildBelow ? 'border-b-0!' : ''}`}
+                        >
+                          <td className={`py-4 align-top pr-4 sm:pr-6 ${item.isChild ? 'pl-8 sm:pl-10' : 'pl-4 sm:pl-6'}`}>
+                            <div className={`space-y-1 ${item.isChild ? 'border-l-2 border-gray-200 pl-3' : ''}`}>
                               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
                                 <p className="text-sm font-medium text-gray-900">{item.item_name}</p>
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className={`px-2 py-1 text-xs font-medium rounded-full ${typeBadge.className}`}>
                                     {typeBadge.label}
                                   </span>
+                                  {rowPackSize > 1 && (
+                                    <span
+                                      className="px-2 py-1 text-xs font-medium bg-sky-100 text-sky-700 rounded-full"
+                                      title="Supplier pack: the pieces in one box or case"
+                                    >
+                                      Pack of {rowPackSize.toLocaleString('en-US')}
+                                    </span>
+                                  )}
                                   {item.auto_decrement && (
                                     <span className="px-2 py-1 text-xs font-medium bg-amber-100 text-amber-700 rounded-full">
                                       Auto Sync
@@ -805,23 +855,33 @@ const InventoryManagement = () => {
                             </div>
                           </td>
                           <td className="px-4 py-4 text-sm text-gray-900 sm:px-6 sm:whitespace-nowrap">
-                            <div className="text-sm text-gray-900">
-                              {isPackagedVariant ? (
-                                <span title="Pack variant stock is tracked on the base (single-unit) item.">
-                                  0 {item.unit_type}
-                                </span>
-                              ) : (
-                                `${item.current_stock} ${item.unit_type}`
-                              )}
-                            </div>
-                            <div className="text-xs text-gray-500">
-                              Min: {item.minimum_threshold} • Reorder: {item.reorder_point}
-                            </div>
+                            {isPackagedVariant ? (
+                              // MOK-260: a paired pack row has no stock or low-stock levels of its own.
+                              <div className="text-sm text-gray-400" title="Stock is tracked on the single-unit row above.">
+                                —
+                              </div>
+                            ) : (
+                              <>
+                                <div className="text-sm text-gray-900">{`${item.current_stock} ${item.unit_type}`}</div>
+                                <div className="text-xs text-gray-500">
+                                  Min: {item.minimum_threshold} • Reorder: {item.reorder_point}
+                                </div>
+                              </>
+                            )}
                           </td>
                           <td className="px-4 py-4 sm:px-6 sm:whitespace-nowrap">
-                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${stockStatus.color}`}>
-                              {stockStatus.label}
-                            </span>
+                            {isPackagedVariant ? (
+                              <span
+                                className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium text-gray-600 bg-gray-100"
+                                title="Receiving this pack adds its pieces to the single-unit row."
+                              >
+                                Stock on single row
+                              </span>
+                            ) : (
+                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${stockStatus.color}`}>
+                                {stockStatus.label}
+                              </span>
+                            )}
                           </td>
                           <td className="px-4 py-4 text-sm text-gray-900 sm:px-6 sm:whitespace-nowrap">
                             {(() => {
@@ -841,11 +901,15 @@ const InventoryManagement = () => {
                                 packPrice = item.unit_cost
                               }
                               const displayPrice = packSize > 1 ? packPrice : item.unit_cost
-                              return `$${displayPrice.toFixed(2)}${packSize > 1 ? ' /pack' : ''}`
+                              if (packSize > 1) return `$${displayPrice.toFixed(2)} /pack`
+                              // MOK-260: whole cents show 2 decimal places ($1.55, $0.11); anything
+                              // finer shows the stored 4 ($0.0225, $0.0380) instead of rounding to cents.
+                              const wholeCents = Math.abs(displayPrice * 100 - Math.round(displayPrice * 100)) < 1e-6
+                              return `$${displayPrice.toFixed(wholeCents ? 2 : 4)}`
                             })()}
                           </td>
                           <td className="px-4 py-4 text-sm text-gray-900 sm:px-6 sm:whitespace-nowrap">
-                            ${itemValue.toFixed(2)}
+                            {isPackagedVariant ? <span className="text-gray-400">—</span> : `$${itemValue.toFixed(2)}`}
                           </td>
                           <td className="px-4 py-4 text-sm text-gray-500 sm:px-6 sm:whitespace-nowrap">
                             {item.supplier_name || 'No supplier'}
@@ -872,20 +936,32 @@ const InventoryManagement = () => {
                                     >
                                       Edit Details
                                     </button>
-                                    <button
-                                      className={`w-full px-3 py-2 flex items-center gap-2 ${isPackagedVariant ? 'text-gray-400 cursor-not-allowed' : 'text-green-600 hover:bg-gray-50'}`}
-                                      onClick={() => { setOpenInventoryActionMenuId(null); handleRestockItem(item) }}
-                                      disabled={isPackagedVariant}
-                                    >
-                                      Restock
-                                    </button>
-                                    <button
-                                      className={`w-full px-3 py-2 flex items-center gap-2 ${isPackagedVariant ? 'text-gray-400 cursor-not-allowed' : 'text-amber-600 hover:bg-gray-50'}`}
-                                      onClick={() => { setOpenInventoryActionMenuId(null); handleAdjustItem(item) }}
-                                      disabled={isPackagedVariant}
-                                    >
-                                      Adjust Stock
-                                    </button>
+                                    {/* MOK-260: hidden on paired pack rows; their stock is on the single row
+                                        (handleRestockItem / handleAdjustItem still refuse them). */}
+                                    {!isPackagedVariant && (
+                                      <>
+                                        <button
+                                          className="w-full px-3 py-2 flex items-center gap-2 text-green-600 hover:bg-gray-50"
+                                          onClick={() => { setOpenInventoryActionMenuId(null); handleRestockItem(item) }}
+                                        >
+                                          Restock
+                                        </button>
+                                        <button
+                                          className="w-full px-3 py-2 flex items-center gap-2 text-amber-600 hover:bg-gray-50"
+                                          onClick={() => { setOpenInventoryActionMenuId(null); handleAdjustItem(item) }}
+                                        >
+                                          Adjust Stock
+                                        </button>
+                                      </>
+                                    )}
+                                    {!item.deleted_at && !item.has_pack_partner && (
+                                      <button
+                                        className="w-full px-3 py-2 text-primary-600 hover:bg-gray-50 flex items-center gap-2"
+                                        onClick={() => { setOpenInventoryActionMenuId(null); handleAddSingleUnit(item) }}
+                                      >
+                                        Add Single-Unit Row
+                                      </button>
+                                    )}
                                     {item.deleted_at ? (
                                       <button
                                         className="w-full px-3 py-2 text-emerald-600 hover:bg-gray-50 flex items-center gap-2"
@@ -966,6 +1042,12 @@ const InventoryManagement = () => {
       <InventoryAdjustModal
         item={selectedItem}
         isOpen={adjustModalOpen}
+        onClose={closeModals}
+      />
+
+      <AddSingleUnitModal
+        item={selectedItem}
+        isOpen={addSingleModalOpen}
         onClose={closeModals}
       />
     </div>
