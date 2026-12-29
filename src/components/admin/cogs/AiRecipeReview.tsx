@@ -10,6 +10,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, Sparkles } from 'lucide-react'
 import EstimateBatchPanel from './EstimateBatchPanel'
 import { approvalPayload, draftFromEstimate, isEdited, type DraftLine, type EstimateLine } from './ai-recipe-draft'
+import { describeOp, type VariationOp } from '@/lib/cogs/variation-changes'
 
 const RECIPE_UNITS = ['each', 'g', 'oz', 'lb', 'ml', 'liter', 'gallon'] as const
 const MAX_BATCH = 10
@@ -37,6 +38,10 @@ type Estimate = {
   stale?: boolean
   /** The AI found no ingredients (MOK-262). */
   empty?: boolean
+  /** MOK-261: the variation the base recipe describes, and each other variation's changes. */
+  base_variation_name?: string | null
+  variation_notes?: string[]
+  variations?: Array<{ sellable_id: string; name: string; ops: VariationOp[]; has_manual_override: boolean }>
 }
 
 type Ingredient = {
@@ -313,6 +318,13 @@ function EstimateCard({
   const [lines, setLines] = useState<DraftLine[]>(initial)
   const [error, setError] = useState<string | null>(null)
   const byId = useMemo(() => new Map(ingredients.map(i => [i.id, i])), [ingredients])
+  const initialVariations = useMemo(() => estimate.variations ?? [], [estimate])
+  const [variations, setVariations] = useState(initialVariations)
+  const [replaceManual, setReplaceManual] = useState<Set<string>>(new Set())
+  const variationsEdited = variations.some((v, i) => v.ops.length !== initialVariations[i]?.ops.length) || replaceManual.size > 0
+  const nameOf = (id: string | null) => (id ? byId.get(id)?.item_name ?? 'item' : 'item')
+  const removeOp = (vi: number, oi: number) =>
+    setVariations(prev => prev.map((v, i) => (i === vi ? { ...v, ops: v.ops.filter((_, j) => j !== oi) } : v)))
   const edited = isEdited(lines, initial)
 
   const update = (idx: number, patch: Partial<DraftLine>) =>
@@ -324,7 +336,12 @@ function EstimateCard({
         await fetch(`/api/admin/cogs/recipes/${estimate.id}/approve`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(approvalPayload(lines)),
+          body: JSON.stringify({
+            ...approvalPayload(lines),
+            ...(initialVariations.length
+              ? { variations: variations.map(v => ({ sellable_id: v.sellable_id, ops: v.ops, replace_manual: replaceManual.has(v.sellable_id) })) }
+              : {}),
+          }),
         }),
       ),
     onSuccess: () => onDone(`Approved the recipe for ${estimate.product_name}.`),
@@ -494,6 +511,53 @@ function EstimateCard({
         + Add ingredient
       </button>
 
+      {variations.length > 0 && (
+        <div className="mt-4 rounded border border-gray-100 bg-gray-50 p-3" data-testid="variation-changes">
+          <div className="text-xs font-semibold uppercase text-gray-500">
+            Other variations{estimate.base_variation_name ? ` (the recipe above is ${estimate.base_variation_name})` : ''}
+          </div>
+          <ul className="mt-2 space-y-2 text-sm">
+            {variations.map((v, vi) => {
+              const kept = v.has_manual_override && !replaceManual.has(v.sellable_id)
+              return (
+                <li key={v.sellable_id} data-testid={`variation-${v.sellable_id}`}>
+                  <span className="font-medium text-gray-900">{v.name}:</span>{' '}
+                  {v.ops.length === 0 && <span className="text-gray-500">same as the recipe above</span>}
+                  {v.ops.map((op, oi) => (
+                    <span key={oi} className={`mr-2 inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 ${kept ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
+                      {describeOp(op, nameOf)}
+                      <button type="button" aria-label={`Remove change: ${describeOp(op, nameOf)}`} onClick={() => removeOp(vi, oi)} className="text-gray-400 hover:text-red-600">
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                  {v.has_manual_override && (
+                    <label className="ml-1 inline-flex items-center gap-1 text-xs text-amber-800">
+                      <input
+                        type="checkbox"
+                        checked={replaceManual.has(v.sellable_id)}
+                        onChange={e =>
+                          setReplaceManual(prev => {
+                            const next = new Set(prev)
+                            if (e.target.checked) next.add(v.sellable_id)
+                            else next.delete(v.sellable_id)
+                            return next
+                          })
+                        }
+                      />
+                      Has a hand-entered override (kept). Replace it with these changes
+                    </label>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+          {(estimate.variation_notes ?? []).length > 0 && (
+            <p className="mt-2 text-xs text-gray-500">Left out: {estimate.variation_notes!.join(' ')}</p>
+          )}
+        </div>
+      )}
+
       {error && <div role="alert" className="mt-3 whitespace-pre-line rounded bg-red-50 p-2 text-sm text-red-800">{error}</div>}
 
       <div className="mt-4 flex gap-2">
@@ -506,7 +570,7 @@ function EstimateCard({
           }}
           className="rounded-md bg-green-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
         >
-          {approve.isPending ? 'Approving…' : edited ? 'Approve with edits' : 'Approve'}
+          {approve.isPending ? 'Approving…' : edited || variationsEdited ? 'Approve with edits' : 'Approve'}
         </button>
         <button
           type="button"

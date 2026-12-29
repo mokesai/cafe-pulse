@@ -20,7 +20,7 @@ export async function loadRecipeCoverage(supabase: SupabaseClient, tenantId: str
 
   const [productsRes, sellablesRes, recipesRes, estimatesRes, inventoryRes] = await Promise.all([
     supabase.from('cogs_products').select('id, name, category, square_item_id').eq('tenant_id', tenantId).eq('is_active', true),
-    supabase.from('cogs_sellables').select('id, product_id, square_variation_id').eq('tenant_id', tenantId).eq('is_active', true),
+    supabase.from('cogs_sellables').select('id, product_id, square_variation_id, name').eq('tenant_id', tenantId).eq('is_active', true),
     supabase
       .from('cogs_product_recipes')
       .select('id, product_id, effective_from, effective_to')
@@ -28,7 +28,7 @@ export async function loadRecipeCoverage(supabase: SupabaseClient, tenantId: str
       .lte('effective_from', nowIso),
     supabase
       .from('ai_recipe_estimates')
-      .select('id, product_id, product_name, estimated_ingredients, ai_model, ai_confidence, ai_reasoning, review_status, generated_at, inventory_fingerprint')
+      .select('id, product_id, product_name, estimated_ingredients, ai_model, ai_confidence, ai_reasoning, review_status, generated_at, inventory_fingerprint, variation_changes')
       .eq('tenant_id', tenantId)
       .in('review_status', ['pending', 'edited'])
       // Stable order: a regenerated draft stays where it was in the queue (MOK-262).
@@ -44,6 +44,27 @@ export async function loadRecipeCoverage(supabase: SupabaseClient, tenantId: str
   for (const r of [productsRes, sellablesRes, recipesRes, estimatesRes, inventoryRes]) {
     if (r.error) throw new Error(r.error.message)
   }
+
+  // MOK-261: which variations named in drafts already have a hand-entered override in effect.
+  type Plan = { base_sellable_id?: string | null; variations?: Array<{ sellable_id: string; name: string; ops: unknown[] }>; notes?: string[] }
+  const planOf = (e: { variation_changes?: unknown }) => (e.variation_changes ?? null) as Plan | null
+  const draftSellableIds = [...new Set((estimatesRes.data ?? []).flatMap(e => (planOf(e)?.variations ?? []).map(v => v.sellable_id)))]
+  const manualOverride = new Set<string>()
+  if (draftSellableIds.length) {
+    const { data: overrides, error: overridesError } = await supabase
+      .from('cogs_sellable_recipe_overrides')
+      .select('sellable_id, notes, effective_to')
+      .eq('tenant_id', tenantId)
+      .in('sellable_id', draftSellableIds)
+      .lte('effective_from', nowIso)
+    if (overridesError) throw new Error(overridesError.message)
+    for (const o of overrides ?? []) {
+      if ((!o.effective_to || o.effective_to > nowIso) && !String(o.notes ?? '').startsWith('AI-estimated')) {
+        manualOverride.add(o.sellable_id as string)
+      }
+    }
+  }
+  const sellableName = new Map((sellablesRes.data ?? []).map(s => [s.id as string, (s.name as string | null) ?? '']))
 
   // Units sold per Square variation over the window.
   const since = new Date(now.getTime() - SALES_WINDOW_DAYS * 86_400_000).toISOString()
@@ -146,6 +167,14 @@ export async function loadRecipeCoverage(supabase: SupabaseClient, tenantId: str
       ...e,
       stale: e.inventory_fingerprint !== currentFingerprint,
       empty: !Array.isArray(e.estimated_ingredients) || e.estimated_ingredients.length === 0,
+      base_variation_name: planOf(e)?.base_sellable_id ? sellableName.get(planOf(e)!.base_sellable_id!) ?? null : null,
+      variation_notes: planOf(e)?.notes ?? [],
+      variations: (planOf(e)?.variations ?? []).map(v => ({
+        sellable_id: v.sellable_id,
+        name: sellableName.get(v.sellable_id) || v.name,
+        ops: v.ops,
+        has_manual_override: manualOverride.has(v.sellable_id),
+      })),
     })),
     min_inventory: { have: coreCandidateCount(candidateRows), need: MIN_RECIPE_CANDIDATES },
     ingredients,

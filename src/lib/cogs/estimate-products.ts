@@ -27,6 +27,7 @@ export type SavedEstimate = {
   ai_reasoning: string | null
   review_status: string
   generated_at: string
+  variation_changes?: unknown
 }
 
 export type EstimateProductsResult = {
@@ -118,6 +119,21 @@ export async function estimateProducts(
   }))
   const squareIdByProduct = new Map(toEstimate.map(p => [p.id as string, p.square_item_id as string]))
 
+  // MOK-261: each product's variations (sizes, packs, flavours), so the AI can propose changes per variation.
+  const { data: sellables, error: sellablesError } = await supabase
+    .from('cogs_sellables')
+    .select('id, product_id, name')
+    .eq('tenant_id', tenantId)
+    .eq('is_active', true)
+    .in('product_id', toEstimate.map(p => p.id as string))
+    .order('name', { ascending: true })
+  if (sellablesError) throw new Error(sellablesError.message)
+  for (const input of inputs) {
+    input.variations = (sellables ?? [])
+      .filter(v => v.product_id === input.id)
+      .map(v => ({ id: v.id as string, name: (v.name as string) || 'Variation' }))
+  }
+
   // Each product sees ingredients, supplies and the prepackaged items that match its name.
   const aiResults: Awaited<ReturnType<typeof generateRecipeEstimates>> = []
   for (const input of inputs) {
@@ -148,6 +164,9 @@ export async function estimateProducts(
       ai_confidence: r.overall_confidence,
       ai_reasoning: r.ai_reasoning ?? null,
       inventory_fingerprint: fingerprint,
+      variation_changes: r.variation_plan
+        ? { ...r.variation_plan, notes: r.variation_notes ?? [] }
+        : null,
       review_status: 'pending',
       reviewed_by: null,
       reviewed_at: null,
@@ -161,7 +180,7 @@ export async function estimateProducts(
     const { data: saved, error: upsertError } = await supabase
       .from('ai_recipe_estimates')
       .upsert(rows, { onConflict: 'tenant_id,square_product_id', ignoreDuplicates: false })
-      .select('id, product_id, square_product_id, product_name, estimated_ingredients, ai_model, ai_confidence, ai_reasoning, review_status, generated_at')
+      .select('id, product_id, square_product_id, product_name, estimated_ingredients, ai_model, ai_confidence, ai_reasoning, review_status, generated_at, variation_changes')
     if (upsertError) throw new Error(upsertError.message)
     result.estimates = (saved ?? []) as SavedEstimate[]
   }

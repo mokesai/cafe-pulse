@@ -6,7 +6,8 @@
  *   2. generates an estimate for one, edits a quantity and approves it with edits;
  *   3. generates and rejects an estimate for the other;
  *   4. opens the batch preview (count and cost) and cancels it, so no batch runs;
- *   5. flags a draft as out of date after an ingredient is added, and regenerates it (MOK-262).
+ *   5. flags a draft as out of date after an ingredient is added, and regenerates it (MOK-262);
+ *   6. shows a size's change on a two-size product, and approving writes that size's override (MOK-261).
  * The products are deleted afterwards (their recipes and estimates go with them).
  *
  * In CI, CI_MOCK_AI_PARSING=true makes the estimate a fixed one with no AI call. Without it
@@ -84,6 +85,7 @@ test.describe('COGS — AI Recipes', () => {
   const approveName = `E2E Approve Drink ${stamp}`
   const rejectName = `E2E Reject Drink ${stamp}`
   const staleName = `E2E Stale Drink ${stamp}`
+  const sizedName = `E2E Sized Drink ${stamp}`
   const created: string[] = []
   const createdInventory: string[] = []
 
@@ -189,5 +191,34 @@ test.describe('COGS — AI Recipes', () => {
     await expect(staleCard.getByTestId('draft-stale')).toBeVisible()
     await staleCard.getByRole('button', { name: 'Regenerate' }).click()
     await expect(estimateCard(page, staleName).getByTestId('draft-stale')).toHaveCount(0, { timeout: 45_000 })
+  })
+
+  test('shows a change for the other size, and approving writes its override', async ({ page }) => {
+    await loginAsAdmin(page)
+    const productId = await createProduct(page, sizedName)
+    created.push(productId)
+    const sellableIds: string[] = []
+    for (const size of ['A Regular', 'B Large']) {
+      const res = await api(page, 'POST', '/cogs/sellables', {
+        square_variation_id: `E2E-VAR-${stamp}-${size.replace(/\W+/g, '')}`, product_id: productId, name: size,
+      })
+      expect(res.status, JSON.stringify(res.json)).toBe(200)
+      sellableIds.push(res.json.sellable.id as string)
+    }
+    await openAiRecipes(page)
+
+    const row = await missingRow(page, sizedName)
+    await row.getByRole('button', { name: 'Generate' }).click()
+    const card = estimateCard(page, sizedName)
+    await expect(card).toBeVisible({ timeout: 45_000 })
+    const changes = card.getByTestId('variation-changes')
+    await expect(changes).toBeVisible()
+    await expect(changes.getByText('B Large:')).toBeVisible()
+
+    await card.getByRole('button', { name: /^Approve/ }).click()
+    await expect(page.getByText(`Approved the recipe for ${sizedName}.`)).toBeVisible({ timeout: 15_000 })
+
+    const { json } = await api(page, 'GET', `/cogs/sellable-overrides?sellableId=${sellableIds[1]}`)
+    expect(json.overrides).toHaveLength(1)
   })
 })
