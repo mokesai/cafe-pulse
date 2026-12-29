@@ -143,6 +143,10 @@ RULES:
 - Only use inventory_item_id values from the provided candidate list.
 - If an item clearly has no matching ingredients in the list, return an empty estimates array.
 - Focus on ingredients with is_ingredient=true first.
+- Packaging (MOK-262): items with type "supply" are cups, lids, straws, sleeves and similar.
+  A drink served to the customer uses one cup and one matching lid from the supplies, plus one straw if it is iced or blended.
+  When the item has sizes and none is given, use the regular (middle) size cup and its lid.
+  Use quantity 1 and unit "each" for each packaging item. Skip packaging that is not in the list, and skip it for food and retail items.
 - Units must be one of: each, g, oz, lb, ml, liter, gallon. No other units (no "shot", "pump", "tbsp").
 - "oz" means FLUID ounces for liquids (milk, syrup) and WEIGHT ounces for solids.
 - The unit must convert to the item's stock unit: weights (g, oz, lb) with weights, volumes (ml, liter, gallon, oz) with volumes.
@@ -163,7 +167,7 @@ function buildUserPrompt(
     : 'unknown'
 
   const candidateList = candidates
-    .map(c => `  - id: "${c.id}" | name: "${c.item_name}" | unit: ${c.unit_type}${c.content_qty && c.content_unit ? ` (${c.content_qty} ${c.content_unit} per unit)` : ''} | cost: $${c.unit_cost.toFixed(4)} | is_ingredient: ${c.is_ingredient}${c.category ? ` | category: ${c.category}` : ''}`)
+    .map(c => `  - id: "${c.id}" | name: "${c.item_name}" | unit: ${c.unit_type}${c.content_qty && c.content_unit ? ` (${c.content_qty} ${c.content_unit} per unit)` : ''} | cost: $${c.unit_cost.toFixed(4)} | is_ingredient: ${c.is_ingredient}${c.item_type ? ` | type: ${c.item_type}` : ''}${c.category ? ` | category: ${c.category}` : ''}`)
     .join('\n')
 
   return `MENU ITEM:
