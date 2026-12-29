@@ -5,7 +5,8 @@
  *   1. sees them in "Missing a recipe" next to the coverage cards;
  *   2. generates an estimate for one, edits a quantity and approves it with edits;
  *   3. generates and rejects an estimate for the other;
- *   4. opens the batch preview (count and cost) and cancels it, so no batch runs.
+ *   4. opens the batch preview (count and cost) and cancels it, so no batch runs;
+ *   5. flags a draft as out of date after an ingredient is added, and regenerates it (MOK-262).
  * The products are deleted afterwards (their recipes and estimates go with them).
  *
  * In CI, CI_MOCK_AI_PARSING=true makes the estimate a fixed one with no AI call. Without it
@@ -82,13 +83,16 @@ test.describe('COGS — AI Recipes', () => {
   const stamp = Date.now()
   const approveName = `E2E Approve Drink ${stamp}`
   const rejectName = `E2E Reject Drink ${stamp}`
+  const staleName = `E2E Stale Drink ${stamp}`
   const created: string[] = []
+  const createdInventory: string[] = []
 
   test.afterAll(async ({ browser }) => {
     if (created.length === 0) return
     const page = await browser.newPage()
     await loginAsAdmin(page)
     for (const id of created) await api(page, 'DELETE', `/cogs/products/${id}`)
+    for (const id of createdInventory) await api(page, 'DELETE', `/inventory?id=${id}`)
     await page.close()
   })
 
@@ -160,5 +164,30 @@ test.describe('COGS — AI Recipes', () => {
     const { json } = await api(page, 'GET', '/cogs/recipes/batches')
     const batch = json?.batch
     expect(batch?.status ?? 'none').not.toBe('running')
+  })
+
+  test('flags a draft made before inventory changed, and regenerates it', async ({ page }) => {
+    await loginAsAdmin(page)
+    created.push(await createProduct(page, staleName))
+    await openAiRecipes(page)
+
+    const row = await missingRow(page, staleName)
+    await row.getByRole('button', { name: 'Generate' }).click()
+    const card = estimateCard(page, staleName)
+    await expect(card).toBeVisible({ timeout: 45_000 })
+    await expect(card.getByTestId('draft-stale')).toHaveCount(0)
+
+    // A new ingredient changes the inventory the draft was made from.
+    const res = await api(page, 'POST', '/inventory', {
+      item_name: `E2E Syrup ${stamp}`, current_stock: 1, unit_cost: 0.1, unit_type: 'oz', item_type: 'ingredient', is_ingredient: true,
+    })
+    expect(res.status, JSON.stringify(res.json)).toBe(200)
+    createdInventory.push(res.json.item.id as string)
+
+    await openAiRecipes(page)
+    const staleCard = estimateCard(page, staleName)
+    await expect(staleCard.getByTestId('draft-stale')).toBeVisible()
+    await staleCard.getByRole('button', { name: 'Regenerate' }).click()
+    await expect(estimateCard(page, staleName).getByTestId('draft-stale')).toHaveCount(0, { timeout: 45_000 })
   })
 })

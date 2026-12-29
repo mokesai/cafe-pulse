@@ -97,6 +97,23 @@ afterEach(() => {
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
 describe('generateSingleRecipeEstimate', () => {
+  it('tells the model about packaging and marks supplies in the list (MOK-262)', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: () => Promise.resolve(validApiResponse) } as Response)
+    global.fetch = fetchMock
+    const cup = { id: 'inv-cup', item_name: '16oz Hot Cup', unit_type: 'each', unit_cost: 0.1, is_ingredient: false, item_type: 'supply' }
+    await generateSingleRecipeEstimate(mockProduct, [...mockCandidates, cup])
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    const system = body.messages.find((m: { role: string }) => m.role === 'system').content as string
+    const user = body.messages.find((m: { role: string }) => m.role === 'user').content as string
+    expect(system).toMatch(/one cup and one matching lid/)
+    expect(system).toMatch(/straw if the drink is iced or blended/)
+    expect(system).toMatch(/rectangular clamshell for a panini/)
+    expect(system).toMatch(/Retail or prepackaged items sold in their own package: no packaging/)
+    expect(user).toContain('name: "16oz Hot Cup"')
+    expect(user).toContain('type: supply')
+  })
+
   it('returns correct shape with is_ai_estimated=true', async () => {
     global.fetch = vi.fn().mockResolvedValueOnce({
       ok: true,

@@ -30,6 +30,8 @@ export interface InventoryItemCandidate {
   unit_type: string    // 'each' | 'lb' | 'oz' | 'gallon' | 'liter' | 'ml'
   unit_cost: number
   is_ingredient: boolean
+  /** ingredient | supply | prepackaged (MOK-262: picks what each prompt sees). */
+  item_type?: string | null
   category?: string | null
   /** What one stock unit holds, e.g. 750 ml per bottle (MOK-180). */
   content_qty?: number | null
@@ -141,6 +143,14 @@ RULES:
 - Only use inventory_item_id values from the provided candidate list.
 - If an item clearly has no matching ingredients in the list, return an empty estimates array.
 - Focus on ingredients with is_ingredient=true first.
+- Packaging (MOK-262): items with type "supply" are cups, lids, straws, sleeves, clamshells, bags, wraps and similar.
+  Add the packaging the item is served in, choosing only from the supplies listed, by matching their names:
+  - Drinks: one cup and one matching lid, plus one straw if the drink is iced or blended.
+    When the item has sizes and none is given, use the regular (middle) size cup and its lid.
+  - Food served to the customer: one serving container that fits the item, matched by the container's name, shape or stated use
+    (e.g. a rectangular clamshell for a panini, a square clamshell for tequenos), plus a bag, wrap or sleeve if one is clearly meant for it.
+  - Retail or prepackaged items sold in their own package: no packaging.
+  Use quantity 1 and unit "each" for each packaging item. If no listed supply clearly fits, leave packaging out rather than guess.
 - Units must be one of: each, g, oz, lb, ml, liter, gallon. No other units (no "shot", "pump", "tbsp").
 - "oz" means FLUID ounces for liquids (milk, syrup) and WEIGHT ounces for solids.
 - The unit must convert to the item's stock unit: weights (g, oz, lb) with weights, volumes (ml, liter, gallon, oz) with volumes.
@@ -161,7 +171,7 @@ function buildUserPrompt(
     : 'unknown'
 
   const candidateList = candidates
-    .map(c => `  - id: "${c.id}" | name: "${c.item_name}" | unit: ${c.unit_type}${c.content_qty && c.content_unit ? ` (${c.content_qty} ${c.content_unit} per unit)` : ''} | cost: $${c.unit_cost.toFixed(4)} | is_ingredient: ${c.is_ingredient}${c.category ? ` | category: ${c.category}` : ''}`)
+    .map(c => `  - id: "${c.id}" | name: "${c.item_name}" | unit: ${c.unit_type}${c.content_qty && c.content_unit ? ` (${c.content_qty} ${c.content_unit} per unit)` : ''} | cost: $${c.unit_cost.toFixed(4)} | is_ingredient: ${c.is_ingredient}${c.item_type ? ` | type: ${c.item_type}` : ''}${c.category ? ` | category: ${c.category}` : ''}`)
     .join('\n')
 
   return `MENU ITEM:

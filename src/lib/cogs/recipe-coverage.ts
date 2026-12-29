@@ -7,6 +7,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { recipeIngredientRows } from '@/lib/cogs/ingredient-candidates'
+import { coreCandidateCount, inventoryFingerprint, MIN_RECIPE_CANDIDATES } from '@/lib/cogs/draft-inputs'
 
 export type RecipeStatus = 'recipe' | 'pending' | 'stocked' | 'missing'
 
@@ -27,12 +28,15 @@ export async function loadRecipeCoverage(supabase: SupabaseClient, tenantId: str
       .lte('effective_from', nowIso),
     supabase
       .from('ai_recipe_estimates')
-      .select('id, product_id, product_name, estimated_ingredients, ai_model, ai_confidence, ai_reasoning, review_status, generated_at')
+      .select('id, product_id, product_name, estimated_ingredients, ai_model, ai_confidence, ai_reasoning, review_status, generated_at, inventory_fingerprint')
       .eq('tenant_id', tenantId)
-      .in('review_status', ['pending', 'edited']),
+      .in('review_status', ['pending', 'edited'])
+      // Stable order: a regenerated draft stays where it was in the queue (MOK-262).
+      .order('product_name', { ascending: true })
+      .order('id', { ascending: true }),
     supabase
       .from('inventory_items')
-      .select('id, item_name, unit_type, unit_cost, item_type, pack_size, square_item_id, square_variation_id, content_qty, content_unit')
+      .select('id, item_name, unit_type, unit_cost, item_type, is_ingredient, pack_size, square_item_id, square_variation_id, content_qty, content_unit')
       .eq('tenant_id', tenantId)
       .is('deleted_at', null)
       .order('item_name'),
@@ -114,7 +118,9 @@ export async function loadRecipeCoverage(supabase: SupabaseClient, tenantId: str
   const soldCovered = covered.reduce((s, p) => s + p.sold_90d, 0)
   const pct = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 1000) / 10 : null)
 
-  const ingredients = recipeIngredientRows(inventory)
+  const candidateRows = recipeIngredientRows(inventory)
+  const currentFingerprint = inventoryFingerprint(candidateRows)
+  const ingredients = candidateRows
     .map(i => ({
       id: i.id,
       item_name: i.item_name,
@@ -135,7 +141,13 @@ export async function loadRecipeCoverage(supabase: SupabaseClient, tenantId: str
       units_sold_pct: pct(soldCovered, soldNeeding),
       stocked_products: products.length - needing.length,
     },
-    estimates: estimatesRes.data ?? [],
+    // MOK-262: a draft is out of date when the recipe-relevant inventory changed after it was made.
+    estimates: (estimatesRes.data ?? []).map(e => ({
+      ...e,
+      stale: e.inventory_fingerprint !== currentFingerprint,
+      empty: !Array.isArray(e.estimated_ingredients) || e.estimated_ingredients.length === 0,
+    })),
+    min_inventory: { have: coreCandidateCount(candidateRows), need: MIN_RECIPE_CANDIDATES },
     ingredients,
   }
 }
